@@ -66,17 +66,18 @@ class _allow_model_videos:
 class FullRepairTests(unittest.TestCase):
     def test_model_photo_is_resolved_as_independent_upload(self):
         source = {
+            "sku": "298",
             "model_images": [
                 "https://colourdiam.com/Product/Model%20Photo%20Video/298/1.jpeg",
                 "https://colourdiam.com/Product/Model%20Photo%20Video/298/2.jpeg",
-            ]
+            ],
         }
         self.assertEqual(
             optimized_runner.resolve_media_fixed(
                 {"platform": "facebook", "media_selection": "model_photo:1"},
                 source,
             ),
-            ["https://colourdiam.com/Product/Model%20Photo%20Video/298/2.jpeg"],
+            ["https://colourdiam.com/Product/Jewellery/Model%20images/298/2.jpeg"],
         )
 
     def test_model_media_is_preferred_over_product_carousel(self):
@@ -129,7 +130,7 @@ class FullRepairTests(unittest.TestCase):
             )
         self.assertEqual(selected[0]["media_selection"], "model_video:0")
 
-    def test_model_video_uploads_are_stopped_by_default(self):
+    def test_model_video_uploads_are_enabled_by_default(self):
         jobs = [
             {"job_id": "1-FB-CD-carousel", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 40, "attempts": 0, "notes": ""},
             {"job_id": "1-FB-CD-model_photo-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "model_photo:0", "row": 20, "attempts": 0, "notes": ""},
@@ -155,12 +156,8 @@ class FullRepairTests(unittest.TestCase):
             )
         self.assertEqual(
             [job["media_selection"] for job in selected],
-            ["model_photo:0"],
+            ["model_video:0", "model_photo:0"],
         )
-        self.assertFalse(any(
-            str(job.get("media_selection", "")).startswith("model_video:")
-            for job in selected
-        ))
 
     def test_instagram_model_photo_outranks_product_carousel(self):
         jobs = [

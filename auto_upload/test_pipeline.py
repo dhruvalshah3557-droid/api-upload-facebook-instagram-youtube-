@@ -269,9 +269,8 @@ def test_generate_queues_model_media_before_product_media():
         main.run_generate(fake)
     selections = [job["media_selection"] for job in fake.appended_jobs]
     assert set(selections) == {
-        "model_photo:0", "product_video", "carousel"
+        "model_video:0", "model_photo:0", "product_video", "carousel"
     }, selections
-    assert "model_video:0" not in selections, selections
     print("OK test_generate_queues_model_media_before_product_media")
 
 
@@ -288,15 +287,15 @@ def test_round_robin_prefers_model_media_within_platform():
     print("OK test_round_robin_prefers_model_media_within_platform")
 
 
-def test_process_pending_skips_model_video_jobs():
+def test_process_pending_publishes_model_video_jobs_first():
     accounts = [_account("FB-A")]
     sources = {"100": _source("100")}
     jobs = [
-        {"job_id": "100-FB-A-model_video-0", "sku": "100", "account_id": "FB-A",
-         "media_selection": "model_video:0", "platform": "facebook", "format": "video",
-         "status": "pending", "attempts": 0},
         {"job_id": "100-FB-A-carousel", "sku": "100", "account_id": "FB-A",
          "media_selection": "carousel", "platform": "facebook", "format": "carousel",
+         "status": "pending", "attempts": 0},
+        {"job_id": "100-FB-A-model_video-0", "sku": "100", "account_id": "FB-A",
+         "media_selection": "model_video:0", "platform": "facebook", "format": "video",
          "status": "pending", "attempts": 0},
     ]
     fake = FakeSheets(sources, accounts, jobs)
@@ -310,11 +309,12 @@ def test_process_pending_skips_model_video_jobs():
          patch("main.publish_job", side_effect=fake_publish), \
          patch("main.time.sleep"):
         main.process_pending(fake)
-    assert calls == ["100-FB-A-carousel"], calls
+    # Model video must be published before the product carousel.
+    assert calls[0] == "100-FB-A-model_video-0", calls
     status_by_job = {job["job_id"]: job["status"] for job in fake.queue_rows}
-    assert status_by_job["100-FB-A-model_video-0"] == "pending"
+    assert status_by_job["100-FB-A-model_video-0"] == Config.JOB_STATUS_UPLOADED
     assert status_by_job["100-FB-A-carousel"] == Config.JOB_STATUS_UPLOADED
-    print("OK test_process_pending_skips_model_video_jobs")
+    print("OK test_process_pending_publishes_model_video_jobs_first")
 
 
 def test_generate_is_idempotent():
@@ -323,11 +323,11 @@ def test_generate_is_idempotent():
     fake = FakeSheets(sources, accounts, [])
     assert fake.get_existing_job_keys() == set()
 
-    with patch.object(Config, "MAX_GENERATE_JOBS", 3):
+    with patch.object(Config, "MAX_GENERATE_JOBS", 5):
         main.run_generate(fake)
         first_count = len(fake.appended_jobs)
-        # 1 FB account x (carousel + product_video) = 2 jobs; model videos are not queued
-        assert first_count == 2, f"expected 2 jobs, got {first_count}"
+        # 1 FB account x (model_video + carousel + product_video) = 3 jobs
+        assert first_count == 3, f"expected 3 jobs, got {first_count}"
 
         # Second identical run must append NOTHING new.
         main.run_generate(fake)
@@ -336,7 +336,7 @@ def test_generate_is_idempotent():
         # A brand-new SKU appears -> only its missing jobs are added.
         fake.source_rows["200"] = _source("200")
         main.run_generate(fake)
-        assert len(fake.appended_jobs) == first_count + 2
+        assert len(fake.appended_jobs) == first_count + 3
 
     # No duplicate unique keys ever.
     keys = [main.job_unique_key(j) for j in fake.appended_jobs]
@@ -492,8 +492,8 @@ def test_generate_new_platforms():
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
     jobs = fake.appended_jobs
-    # 3 platforms x (carousel + product_video) = 6 jobs; model videos are not queued
-    assert len(jobs) == 6, f"expected 6 jobs, got {len(jobs)}"
+    # 3 platforms x (model_video + carousel + product_video) = 9 jobs
+    assert len(jobs) == 9, f"expected 9 jobs, got {len(jobs)}"
     platforms = {j["platform"] for j in jobs}
     assert platforms == {"line", "wechat", "pinterest"}
     formats = {j["format"] for j in jobs}
@@ -503,7 +503,7 @@ def test_generate_new_platforms():
     # Idempotent on second run.
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
-    assert len(fake.appended_jobs) == 6, "duplicate jobs generated for new platforms"
+    assert len(fake.appended_jobs) == 9, "duplicate jobs generated for new platforms"
     print("OK test_generate_new_platforms")
 
 
@@ -835,9 +835,9 @@ def test_model_media_ftp_schema_merges_by_stock_id():
         ["Stock ID", "Model Photo Links", "Model Video Links", "FTP Folder"],
         [
             "416",
-            "https://colourdiam.com/Product/Model%20Photo%20Video/416/center.jpeg\n"
-            "https://colourdiam.com/Product/Model%20Photo%20Video/416/2.jpeg",
-            "https://colourdiam.com/Product/Model%20Photo%20Video/416/video.mp4",
+            "https://colourdiam.com/Product/Jewellery/Model%20images/416/center.jpeg\n"
+            "https://colourdiam.com/Product/Jewellery/Model%20images/416/2.jpeg",
+            "https://colourdiam.com/Product/Jewellery/Model%20images/416/video.mp4",
             "416",
         ],
     ])
@@ -847,7 +847,7 @@ def test_model_media_ftp_schema_merges_by_stock_id():
 
     assert len(sources["416"]["model_images"]) == 2
     assert sources["416"]["model_videos"] == [
-        "https://colourdiam.com/Product/Model%20Photo%20Video/416/video.mp4"
+        "https://colourdiam.com/Product/Jewellery/Model%20images/416/video.mp4"
     ]
     print("OK test_model_media_ftp_schema_merges_by_stock_id")
 
@@ -904,33 +904,108 @@ def test_compound_sku_product_links_are_not_false_mismatches():
     print("OK test_compound_sku_product_links_are_not_false_mismatches")
 
 
+def test_source_import_repairs_copy_when_product_link_belongs_to_another_sku():
+    from sheets_reader import SheetsReader
+
+    reader = SheetsReader.__new__(SheetsReader)
+    reader.SOURCE_HEADER_ROW = 1
+    reader.source_ws = types.SimpleNamespace(get_all_values=lambda: [
+        [
+            "STK", "DETAILS", "PRODUCT LINK", "PRODUCT NAME",
+            "INSTAGRAM CAPTION", "FACEBOOK CAPTION", "HASHTAGS",
+            "Thai Description", "image1 link", "video link",
+        ],
+        [
+            "633",
+            "1.62 cts Fancy Green Ring SI\n18k Ring : 4.67 gram\nMain Stone - 1 Pcs  1.62 Cts",
+            "https://colourdiam.com/productdetail/461",
+            "1.26 ct Fancy Intense Yellow Diamond Ring",
+            "Stock 461. Fancy Intense Yellow.",
+            "Stock 461. Fancy Intense Yellow.",
+            "#YellowDiamond #1_26Carat",
+            "Stock 461 Thai copy",
+            "https://www.colourdiam.com/Product/Jewellery/633/white45/center.jpg",
+            "https://colourdiam.com/Product/Jewellery/633/white45/video.mp4",
+        ],
+    ])
+    sources = reader.get_source_rows()
+    source = sources["633"]
+    assert source["copy_repaired"] is True
+    assert source["product_link"] == "https://colourdiam.com/productdetail/633"
+    assert "Fancy Green" in source["product_name"]
+    assert "Fancy Intense Yellow" not in source["product_name"]
+    assert source["instagram_caption"] == ""
+    assert source["facebook_caption"] == ""
+    assert source["hashtags"] == ""
+    assert source["lang_captions"] == {}
+    assert source["lang_hashtags"] == {}
+    assert source["integrity_error"] == ""
+    print("OK test_source_import_repairs_copy_when_product_link_belongs_to_another_sku")
+
+
+def test_source_import_copy_repair_skips_compound_skus():
+    from sheets_reader import SheetsReader
+
+    reader = SheetsReader.__new__(SheetsReader)
+    reader.SOURCE_HEADER_ROW = 1
+    reader.source_ws = types.SimpleNamespace(get_all_values=lambda: [
+        ["STK", "DETAILS", "PRODUCT LINK", "image1 link"],
+        [
+            "3443_3444",
+            "1.01 cts Fancy Pink Ring",
+            "https://colourdiam.com/productdetail/9999",
+            "https://www.colourdiam.com/Product/Jewellery/3443_3444/white45/center.jpg",
+        ],
+    ])
+    sources = reader.get_source_rows()
+    source = sources["3443_3444"]
+    assert source["copy_repaired"] is False
+    assert "another SKU" in source["integrity_error"]
+    print("OK test_source_import_copy_repair_skips_compound_skus")
+
+
+def test_generate_jobs_flags_repaired_copy_for_review():
+    from job_generator import generate_jobs
+
+    source = _source("4403")
+    source["copy_repaired"] = True
+    source["copy_repair_note"] = "Copy repaired: rebuilt from DETAILS for STK 4403."
+    accounts = [_account("FB-CD", "facebook"), _account("YT-CD", "youtube")]
+    jobs = generate_jobs({"4403": source}, accounts)
+    review = [job for job in jobs if job["status"] == "needs_review"]
+    assert len(review) == 1, jobs
+    assert "Copy repaired" in review[0]["notes"]
+    assert any(job["media_selection"] == "product_video" for job in jobs), jobs
+    print("OK test_generate_jobs_flags_repaired_copy_for_review")
+
+
 def test_glued_model_photo_and_video_links_use_model_photo_video_origin():
     from sheets_reader import SheetsReader
 
     assert SheetsReader._split_urls(
-        "https://colourdiam.com/Product/Model%20Photo%20Video/415/1.jpeg"
-        "https://colourdiam.com/Product/Model%20Photo%20Video/415/2.jpeg"
+        "https://colourdiam.com/Product/Jewellery/Model%20images/415/1.jpeg"
+        "https://colourdiam.com/Product/Jewellery/Model%20images/415/2.jpeg"
     ) == [
-        "https://colourdiam.com/Product/Model%20Photo%20Video/415/1.jpeg",
-        "https://colourdiam.com/Product/Model%20Photo%20Video/415/2.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/415/1.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/415/2.jpeg",
     ]
     assert SheetsReader._rewrite_model_media_url(
         "https://images.colourdiam.com/products/STK298-1.jpg", "298", "image",
         filename="1.jpeg",
-    ) == "https://colourdiam.com/Product/Model%20Photo%20Video/298/1.jpeg"
+    ) == "https://colourdiam.com/Product/Jewellery/Model%20images/298/1.jpeg"
     assert SheetsReader._rewrite_model_media_url(
         "https://images.colourdiam.com/videos/STK298/model-video.mp4",
         "298",
         "video",
         filename="video.mp4",
-    ) == "https://colourdiam.com/Product/Model%20Photo%20Video/298/video.mp4"
+    ) == "https://colourdiam.com/Product/Jewellery/Model%20images/298/video.mp4"
     assert SheetsReader._rewrite_model_media_url(
-        "https://colourdiam.com/Product/Model%20Photo%20Video/414/video.mp4",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/414/video.mp4",
         "414",
         "video",
-    ) == "https://colourdiam.com/Product/Model%20Photo%20Video/414/video.mp4"
+    ) == "https://colourdiam.com/Product/Jewellery/Model%20images/414/video.mp4"
     # Preserve exact FTP folder aliases and filenames; never rebuild canonical URLs.
-    alias = "https://colourdiam.com/Product/Model%20Photo%20Video/1333_6674/model%20video.mp4"
+    alias = "https://colourdiam.com/Product/Jewellery/Model%20images/1333_6674/model%20video.mp4"
     assert SheetsReader._rewrite_model_media_url(
         alias, "1333_6674_6673", "video", filename="video.mp4"
     ) == alias
@@ -954,22 +1029,43 @@ def test_glued_model_photo_and_video_links_use_model_photo_video_origin():
             "https://images.colourdiam.com/products/STK298-1.jpg",
             "https://images.colourdiam.com/products/STK298-2.jpg",
             "https://images.colourdiam.com/products/STK298-3.jpg",
-            "https://colourdiam.com/Product/Model%20Photo%20Video/298/1.jpeg"
-            "https://colourdiam.com/Product/Model%20Photo%20Video/298/center.jpeg",
+            "https://colourdiam.com/Product/Jewellery/Model%20images/298/1.jpeg"
+            "https://colourdiam.com/Product/Jewellery/Model%20images/298/center.jpeg",
             "https://images.colourdiam.com/videos/STK298/model-video.mp4",
         ],
     ])
     sources = reader.get_source_rows()
     assert sources["298"]["model_images"] == [
-        "https://colourdiam.com/Product/Model%20Photo%20Video/298/1.jpeg",
-        "https://colourdiam.com/Product/Model%20Photo%20Video/298/2.jpeg",
-        "https://colourdiam.com/Product/Model%20Photo%20Video/298/3.jpeg",
-        "https://colourdiam.com/Product/Model%20Photo%20Video/298/center.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/298/1.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/298/2.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/298/3.jpeg",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/298/center.jpeg",
     ]
     assert sources["298"]["model_videos"] == [
-        "https://colourdiam.com/Product/Model%20Photo%20Video/298/video.mp4",
+        "https://colourdiam.com/Product/Jewellery/Model%20images/298/video.mp4",
     ]
     print("OK test_glued_model_photo_and_video_links_use_model_photo_video_origin")
+
+
+def test_retired_model_photo_video_folder_moves_to_live_model_images():
+    from sheets_reader import SheetsReader
+
+    # The "Model Photo Video" folder 404s on every file; model media now lives
+    # under "Jewellery/Model images". Preserve the folder alias and filename.
+    assert SheetsReader._rewrite_model_media_url(
+        "https://colourdiam.com/Product/Model%20Photo%20Video/415/415.mp4",
+        "415",
+        "video",
+    ) == "https://colourdiam.com/Product/Jewellery/Model%20images/415/415.mp4"
+    assert SheetsReader._rewrite_model_media_url(
+        "https://www.colourdiam.com/Product/Model%20Photo%20Video/665_142/1.jpeg",
+        "665_142",
+        "image",
+    ) == "https://colourdiam.com/Product/Jewellery/Model%20images/665_142/1.jpeg"
+    # A live "Model images" URL is left exactly as-is.
+    live = "https://colourdiam.com/Product/Jewellery/Model%20images/298/video.mp4"
+    assert SheetsReader._rewrite_model_media_url(live, "298", "video") == live
+    print("OK test_retired_model_photo_video_folder_moves_to_live_model_images")
 
 
 def test_dead_cdn_hosts_are_rewritten_onto_live_origin():
@@ -1014,10 +1110,11 @@ def test_youtube_jobs_are_queued_when_only_product_images_mismatch():
         if job["status"] != "needs_review"
     }
     assert ("YT-CD", "product_video") in selections, jobs
-    assert ("YT-CD", "model_video:0") not in selections, jobs
+    # Model video 0 belongs to this SKU, so it is queued; video 1 does not.
+    assert ("YT-CD", "model_video:0") in selections, jobs
     assert ("YT-CD", "model_video:1") not in selections, jobs
     assert ("YT-CD", "model_photo:0") not in selections, jobs
-    assert ("FB-CD", "model_video:0") not in selections, jobs
+    assert ("FB-CD", "model_video:0") in selections, jobs
     assert ("FB-CD", "model_video:1") not in selections, jobs
     assert ("FB-CD", "carousel") not in selections, jobs
     assert ("FB-CD", "product_video") not in selections, jobs
@@ -1045,7 +1142,7 @@ def test_youtube_queues_model_photos_like_instagram():
     }
     assert ("IG-CD", "model_photo:0", "carousel") in selections, jobs
     assert ("YT-CD", "model_photo:0", "video") in selections, jobs
-    assert ("YT-CD", "model_video:0", "video") not in selections, jobs
+    assert ("YT-CD", "model_video:0", "video") in selections, jobs
     assert ("YT-CD", "product_video", "video") in selections, jobs
     assert not any(
         job["account_id"] == "YT-CD" and job["media_selection"] == "carousel"
@@ -1117,7 +1214,7 @@ def test_ffprobe_timeout_is_not_broken_media():
 if __name__ == "__main__":
     test_generate_queues_model_media_before_product_media()
     test_round_robin_prefers_model_media_within_platform()
-    test_process_pending_skips_model_video_jobs()
+    test_process_pending_publishes_model_video_jobs_first()
     test_generate_is_idempotent()
     test_generate_uses_stable_job_id_when_mutable_key_drifted()
     test_generate_skips_unlinked_instagram_placeholders()
@@ -1140,8 +1237,12 @@ if __name__ == "__main__":
     test_supplemental_model_media_merges_by_sku_without_new_products()
     test_model_media_ftp_schema_merges_by_stock_id()
     test_source_import_builds_product_name_from_details()
+    test_source_import_repairs_copy_when_product_link_belongs_to_another_sku()
+    test_source_import_copy_repair_skips_compound_skus()
+    test_generate_jobs_flags_repaired_copy_for_review()
     test_compound_sku_product_links_are_not_false_mismatches()
     test_glued_model_photo_and_video_links_use_model_photo_video_origin()
+    test_retired_model_photo_video_folder_moves_to_live_model_images()
     test_dead_cdn_hosts_are_rewritten_onto_live_origin()
     test_youtube_jobs_are_queued_when_only_product_images_mismatch()
     test_youtube_queues_model_photos_like_instagram()

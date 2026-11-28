@@ -104,7 +104,13 @@ class SheetsReader:
     MODEL_VIDEO_INDEXES = (25, 26, 27, 28)
     MODEL_IMAGE_DEFAULTS = ("1.jpeg", "2.jpeg", "3.jpeg", None)
     MODEL_VIDEO_DEFAULTS = ("video.mp4", "video-2.mp4", "video-3.mp4", None)
-    MODEL_MEDIA_PREFIX = "https://colourdiam.com/Product/Model%20Photo%20Video/"
+    # The old "Model Photo Video" folder 404s on the live origin; model media is
+    # served from "Jewellery/Model images" instead.
+    MODEL_MEDIA_PREFIX = "https://colourdiam.com/Product/Jewellery/Model%20images/"
+    _DEAD_MODEL_MEDIA_PREFIXES = (
+        "https://colourdiam.com/Product/Model%20Photo%20Video/",
+        "https://www.colourdiam.com/Product/Model%20Photo%20Video/",
+    )
     _COLOURDIAM_HOST_RE = re.compile(r"(^|\.)colourdiam\.com$")
     _DEAD_MODEL_HOSTS = {
         "images.colourdiam.com",
@@ -348,7 +354,26 @@ class SheetsReader:
     @classmethod
     def _is_model_photo_video_path(cls, url):
         path = unquote(urlparse(str(url or "")).path or "").lower()
-        return "/product/model photo video/" in path
+        return (
+            "/product/model photo video/" in path
+            or "/product/jewellery/model images/" in path
+        )
+
+    @classmethod
+    def _live_model_media_url(cls, url):
+        """Map the retired "Model Photo Video" folder onto the live origin.
+
+        The folder was renamed to "Jewellery/Model images"; the old path now
+        returns 404 for every file. Preserve the exact folder and filename so
+        known compound-SKU aliases keep working.
+        """
+        raw = str(url or "").strip()
+        if not raw:
+            return raw
+        for prefix in cls._DEAD_MODEL_MEDIA_PREFIXES:
+            if raw.startswith(prefix):
+                return cls.MODEL_MEDIA_PREFIX + raw[len(prefix):]
+        return raw
 
     @classmethod
     def _rewrite_model_media_url(cls, url, sku, kind, filename=None):
@@ -364,8 +389,9 @@ class SheetsReader:
             return raw
         if cls._is_model_photo_video_path(raw):
             # The FTP lookup supplies exact folder/file names, including known
-            # compound-SKU folder aliases. Preserve this authoritative URL.
-            return raw
+            # compound-SKU folder aliases. Preserve this authoritative URL, but
+            # move it onto the live origin the folder was renamed to.
+            return cls._live_model_media_url(raw)
         elif host in cls._DEAD_MODEL_HOSTS:
             name = filename or cls._model_media_filename(raw, kind)
         else:
@@ -434,6 +460,25 @@ class SheetsReader:
         segment_set = set(segments)
         return all(token in segment_set for token in tokens)
 
+    @classmethod
+    def _canonical_product_link(cls, sku, existing_link=""):
+        """Return the canonical product page for a simple numeric SKU.
+
+        Loose diamonds use the ``diamonddetails`` page form, so keep that
+        family when the row already points at one. Compound SKUs (e.g.
+        665_142) have no single canonical productdetail page and are left
+        untouched.
+        """
+        tokens = cls._sku_path_tokens(sku)
+        if len(tokens) != 1:
+            return ""
+        if "/diamonddetails/" in str(existing_link or "").lower():
+            return (
+                "https://www.colourdiam.com/diamonddetails/Diamonds/Product/"
+                f"{tokens[0]}"
+            )
+        return f"https://colourdiam.com/productdetail/{tokens[0]}"
+
     @staticmethod
     def _details_fields(details):
         fields = {}
@@ -460,6 +505,13 @@ class SheetsReader:
             return name
         details = cls._pick(rec, "DETAILS", "Details")
         code = cls._pick(rec, "CODE", "Code")
+        return cls._product_name_from_details(details, sku, code=code)
+
+    @classmethod
+    def _product_name_from_details(cls, details, sku, code=""):
+        """Derive a product title from DETAILS alone (ignores PRODUCT NAME)."""
+        details = str(details or "")
+        code = str(code or "")
         fields = cls._details_fields(details)
         weight = fields.get("weight") or fields.get("carat") or fields.get("cts")
         colour = fields.get("colour") or fields.get("color") or code
@@ -626,12 +678,46 @@ class SheetsReader:
                     "product image set contains another SKU "
                     f"({mismatched_product_images[0]})"
                 )
-            product_link = str(rec.get("PRODUCT LINK", "")).strip()
-            if product_link and not self._url_matches_sku(product_link, sku):
-                integrity_errors.append(
-                    f"product link belongs to another SKU ({product_link})"
-                )
             details = self._pick(rec, "DETAILS", "Details")
+            product_link = str(rec.get("PRODUCT LINK", "")).strip()
+            product_name = self._product_name_from_row(rec, sku)
+            product_description = self._pick(
+                rec, "PRODUCT DESCRIPTION", "Product Description"
+            )
+            facebook_caption = self._pick(rec, "FACEBOOK CAPTION", "Facebook Caption")
+            instagram_caption = self._pick(rec, "INSTAGRAM CAPTION", "Instagram Caption")
+            youtube_shorts_caption = self._pick(
+                rec, "YouTube Shorts Caption", "YOUTUBE SHORTS CAPTION"
+            )
+            hashtags = self._pick(rec, "HASHTAGS", "Hashtags")
+            copy_repaired = False
+            copy_repair_note = ""
+            if product_link and not self._url_matches_sku(product_link, sku):
+                # The copy block (name/link/captions/hashtags) can drift onto a
+                # different product while DETAILS and every media URL stay tied
+                # to this STK. Rebuild the copy from DETAILS so the SKU still
+                # publishes with correct text instead of being blocked forever.
+                canonical_link = self._canonical_product_link(sku, product_link)
+                if canonical_link:
+                    copy_repaired = True
+                    copy_repair_note = (
+                        "Copy repaired: PRODUCT LINK/NAME/captions referenced "
+                        f"another product ({product_link}); rebuilt from DETAILS "
+                        f"for STK {sku}. Spot-check before relying on this copy."
+                    )
+                    product_link = canonical_link
+                    product_name = self._product_name_from_details(details, sku)
+                    product_description = ""
+                    facebook_caption = ""
+                    instagram_caption = ""
+                    youtube_shorts_caption = ""
+                    hashtags = ""
+                    lang_captions = {}
+                    lang_hashtags = {}
+                else:
+                    integrity_errors.append(
+                        f"product link belongs to another SKU ({product_link})"
+                    )
             video_url = str(rec.get("video link", "")).strip()
             multiple_video = self._split_lines(rec.get("multiple video link", ""))
             product_videos = list(dict.fromkeys(url for url in [video_url, *multiple_video] if url))
@@ -645,23 +731,25 @@ class SheetsReader:
                 "source_status": str(rec.get("Status", "")).strip(),
                 "product_link": product_link,
                 "details": details,
-                "product_name": self._product_name_from_row(rec, sku),
+                "product_name": product_name,
                 "images": images,
                 "main_image": main_image,
                 "side_images": side_images,
                 "video_url": video_url,
                 "multiple_video": multiple_video,
                 "product_videos": product_videos,
-                "product_description": self._pick(rec, "PRODUCT DESCRIPTION", "Product Description"),
+                "product_description": product_description,
                 "model_images": model_images,
                 "model_videos": model_videos,
-                "facebook_caption": self._pick(rec, "FACEBOOK CAPTION", "Facebook Caption"),
-                "instagram_caption": self._pick(rec, "INSTAGRAM CAPTION", "Instagram Caption"),
-                "youtube_shorts_caption": self._pick(rec, "YouTube Shorts Caption", "YOUTUBE SHORTS CAPTION"),
+                "facebook_caption": facebook_caption,
+                "instagram_caption": instagram_caption,
+                "youtube_shorts_caption": youtube_shorts_caption,
                 "youtube_product_id": self._pick(rec, "youtube_product_id", "YouTube Product ID", "YOUTUBE PRODUCT ID"),
-                "hashtags": self._pick(rec, "HASHTAGS", "Hashtags"),
+                "hashtags": hashtags,
                 "lang_captions": lang_captions,
                 "lang_hashtags": lang_hashtags,
+                "copy_repaired": copy_repaired,
+                "copy_repair_note": copy_repair_note,
                 "integrity_error": "; ".join(integrity_errors),
             }
         self._merge_model_media_rows(sources)
