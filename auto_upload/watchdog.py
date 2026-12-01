@@ -50,6 +50,14 @@ ZERO_UPLOAD_RE = re.compile(
     r"(\d+)\s+pending\s+->\s+(\d+)\s+healthy job\(s\) selected",
     re.IGNORECASE,
 )
+SELECTED_ACCOUNT_RE = re.compile(
+    r"Selected account (\S+) \((\w+)\)",
+    re.IGNORECASE,
+)
+LEFTOVER_ACCOUNT_RE = re.compile(
+    r"Leftover model-media slot: (\S+) \((\w+)\)",
+    re.IGNORECASE,
+)
 STALL_SIGNAL_PATTERNS = (
     re.compile(r"No healthy upload candidates found", re.IGNORECASE),
     re.compile(r"Media host does not resolve in DNS", re.IGNORECASE),
@@ -187,6 +195,30 @@ def parse_selected_jobs(log_text):
     if not match:
         return None, None
     return int(match.group(1)), int(match.group(2))
+
+
+def parse_selected_accounts(log_text):
+    """Return unique account IDs selected in a production log, first-seen order."""
+    accounts = []
+    seen = set()
+    for pattern in (SELECTED_ACCOUNT_RE, LEFTOVER_ACCOUNT_RE):
+        for match in pattern.finditer(log_text or ""):
+            account_id = str(match.group(1) or "").strip()
+            if account_id and account_id not in seen:
+                seen.add(account_id)
+                accounts.append(account_id)
+    return accounts
+
+
+def starved_due_accounts(due, selected_ids):
+    """Due deficit accounts that did not receive a selected job in the last run."""
+    selected = {str(aid or "").strip() for aid in (selected_ids or [])}
+    starved = []
+    for item in due or []:
+        account_id = str(item.get("account_id", "") or "").strip()
+        if account_id and account_id not in selected:
+            starved.append(item)
+    return starved
 
 
 def extract_stall_signature(log_text):
@@ -712,6 +744,23 @@ def main():
                 "%s:%s" % (item["account_id"], item["deficit"]) for item in due
             )
             lines.append("- Due after %sh spacing: %s" % (MINIMUM_GAP_HOURS, due_ids))
+            selected_ids = []
+            newest = None
+            for run in runs or []:
+                if str(run.get("status", "") or "").strip().lower() == "completed":
+                    newest = run
+                    break
+            if newest and newest.get("id"):
+                newest_log = get_run_log(token, newest["id"])
+                selected_ids = parse_selected_accounts(newest_log)
+                if selected_ids:
+                    lines.append("- Last run selected: %s" % ", ".join(selected_ids))
+            starved = starved_due_accounts(due, selected_ids)
+            if starved:
+                starved_ids = ", ".join(
+                    "%s:%s" % (item["account_id"], item["deficit"]) for item in starved
+                )
+                lines.append("- Starved due accounts (no job last run): %s" % starved_ids)
             if should_dispatch_production(due, runs):
                 result = dispatch_production(token)
                 lines.append("- Catch-up dispatch: %s" % result)

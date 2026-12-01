@@ -192,6 +192,24 @@ class WatchdogDeliveryTests(unittest.TestCase):
         self.assertTrue(watchdog.is_actionable_stall(log_text))
         self.assertIn("DNS", watchdog.extract_stall_signature(log_text))
 
+    def test_parse_selected_accounts_and_starved_due(self):
+        log_text = (
+            "Selected account FB-CD (facebook), rotation rank=0, account scan=4\n"
+            "Selected account IG-SPAIN (instagram), rotation rank=0, account scan=2\n"
+            "Leftover model-media slot: YT-CD (youtube) model_photo:0\n"
+        )
+        self.assertEqual(
+            watchdog.parse_selected_accounts(log_text),
+            ["FB-CD", "IG-SPAIN", "YT-CD"],
+        )
+        due = [
+            {"account_id": "FB-CD", "deficit": 2},
+            {"account_id": "IG-ITALY", "deficit": 7},
+            {"account_id": "IG-SPAIN", "deficit": 3},
+        ]
+        starved = watchdog.starved_due_accounts(due, ["FB-CD", "IG-SPAIN", "YT-CD"])
+        self.assertEqual([item["account_id"] for item in starved], ["IG-ITALY"])
+
     def test_instagram_cooldown_zero_upload_is_not_actionable(self):
         log_text = (
             "Instagram selection deferred for 1560s: Meta application cooldown active\n"

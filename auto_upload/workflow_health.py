@@ -20,6 +20,16 @@ def main():
     skipped = count(r": skipped -", log)
     review = count(r"needs_review|Auto-cleaned|Auto-blocked", log)
     selected = sum(int(x) for x in re.findall(r"-> (\d+) healthy job\(s\) selected", log))
+    selected_accounts = []
+    seen_accounts = set()
+    for account_id in re.findall(r"Selected account (\S+) \(", log):
+        if account_id not in seen_accounts:
+            seen_accounts.add(account_id)
+            selected_accounts.append(account_id)
+    for account_id in re.findall(r"Leftover model-media slot: (\S+) \(", log):
+        if account_id not in seen_accounts:
+            seen_accounts.add(account_id)
+            selected_accounts.append(account_id)
     new_accounts = meta.get("new_accounts") or []
 
     lines = [
@@ -31,11 +41,15 @@ def main():
         f"| Connected Meta pages | {meta.get('page_count', 0)} |",
         f"| New accounts added disabled | {len(new_accounts)} |",
         f"| Healthy jobs selected | {selected} |",
+        f"| Unique accounts selected | {len(selected_accounts)} |",
         f"| Uploaded | {uploaded} |",
         f"| Failed | {failed} |",
         f"| Skipped | {skipped} |",
         f"| Needs review | {review} |",
     ]
+    if selected_accounts:
+        lines.extend(["", "### Accounts selected this run"])
+        lines.extend(f"- {account_id}" for account_id in selected_accounts)
     if meta.get("error"):
         lines.extend(["", f"**Meta error:** {meta['error']}"])
     if new_accounts:
