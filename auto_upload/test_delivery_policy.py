@@ -490,6 +490,58 @@ class DeliveryPolicyTests(unittest.TestCase):
             job["media_selection"] == "model_photo:0" for job in youtube_jobs
         ))
 
+    def test_facebook_instagram_one_job_per_account_per_run(self):
+        accounts = {
+            "FB-A": _primary("FB-A", "facebook"),
+            "FB-B": _primary("FB-B", "facebook"),
+            "IG-A": _primary("IG-A", "instagram"),
+            "IG-B": _primary("IG-B", "instagram"),
+        }
+        jobs = []
+        sources = {}
+        for account_id, platform in (
+            ("FB-A", "facebook"), ("FB-B", "facebook"),
+            ("IG-A", "instagram"), ("IG-B", "instagram"),
+        ):
+            for idx, selection in enumerate(("model_video:0", "model_photo:0", "carousel")):
+                sku = "%s-%s" % (account_id, idx)
+                sources[sku] = {"sku": sku}
+                jobs.append({
+                    "job_id": "%s-%s" % (sku, selection.replace(":", "-")),
+                    "account_id": account_id,
+                    "platform": platform,
+                    "sku": sku,
+                    "row": idx + 1,
+                    "attempts": 0,
+                    "notes": "",
+                    "media_selection": selection,
+                    "format": "video" if "video" in selection else "carousel",
+                })
+        sheets = type("Sheets", (), {"update_job": staticmethod(lambda *a, **k: None)})()
+        activity = {
+            aid: {"count": 0, "last": None, "success_times": []}
+            for aid in accounts
+        }
+        with patch("optimized_runner.model_video_uploads_enabled", return_value=True), \
+             patch("job_generator.model_video_uploads_enabled", return_value=True), \
+             patch("optimized_runner.resolve_media_fixed", return_value=["https://example.com/a.mp4"]), \
+             patch("optimized_runner._dns_resolves", return_value=True), \
+             patch("optimized_runner.main._classify_media_url", return_value="video"), \
+             patch("optimized_runner._local_slot_due", return_value=False), \
+             patch("optimized_runner._video_validation_reason", return_value=""), \
+             patch("optimized_runner._platform_limits", return_value={
+                 "facebook": 4, "instagram": 4, "youtube": 0, "tiktok": 0, "line": 0,
+             }):
+            selected = optimized_runner._healthy_candidates(
+                jobs, accounts, sources, sheets, limit=8,
+                recent_upload_activity=activity,
+            )
+        selected_ids = [job["account_id"] for job in selected]
+        self.assertEqual(sorted(selected_ids), ["FB-A", "FB-B", "IG-A", "IG-B"])
+        self.assertTrue(all(
+            job["media_selection"] == "model_video:0" for job in selected
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

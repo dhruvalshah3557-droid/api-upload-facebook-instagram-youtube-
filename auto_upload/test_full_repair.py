@@ -154,10 +154,8 @@ class FullRepairTests(unittest.TestCase):
             selected = optimized_runner._healthy_candidates(
                 jobs, accounts, sources, sheets, limit=2
             )
-        self.assertEqual(
-            [job["media_selection"] for job in selected],
-            ["model_video:0", "model_photo:0"],
-        )
+        self.assertEqual([job["media_selection"] for job in selected], ["model_video:0"])
+        self.assertEqual([job["account_id"] for job in selected], ["FB-CD"])
 
     def test_instagram_model_photo_outranks_product_carousel(self):
         jobs = [
@@ -814,14 +812,32 @@ class FullRepairTests(unittest.TestCase):
             {"job_id": "1-FB-CD-model_photo-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "model_photo:0", "row": 20, "attempts": 0, "notes": ""},
             {"job_id": "1-FB-CD-model_video-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "video", "media_selection": "model_video:0", "row": 10, "attempts": 0, "notes": ""},
             {"job_id": "1-FB-CD-model_video-1", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "video", "media_selection": "model_video:1", "row": 11, "attempts": 0, "notes": ""},
+            {"job_id": "2-FB-BKK-carousel", "sku": "2", "account_id": "FB-BKK", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 50, "attempts": 0, "notes": ""},
+            {"job_id": "2-FB-BKK-model_photo-0", "sku": "2", "account_id": "FB-BKK", "platform": "facebook", "format": "carousel", "media_selection": "model_photo:0", "row": 21, "attempts": 0, "notes": ""},
+            {"job_id": "3-FB-ISR-carousel", "sku": "3", "account_id": "FB-ISR", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 60, "attempts": 0, "notes": ""},
+            {"job_id": "3-FB-ISR-model_video-0", "sku": "3", "account_id": "FB-ISR", "platform": "facebook", "format": "video", "media_selection": "model_video:0", "row": 12, "attempts": 0, "notes": ""},
         ]
-        accounts = {"FB-CD": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"}}
+        accounts = {
+            "FB-CD": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"},
+            "FB-BKK": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"},
+            "FB-ISR": {"enabled": True, "platform": "facebook", "timezone": "Asia/Jerusalem"},
+        }
         sources = {
             "1": {
                 "main_image": "https://media.example/product.jpg",
                 "side_images": [],
                 "model_images": ["https://media.example/model.jpg"],
                 "model_videos": ["https://media.example/model0.mp4", "https://media.example/model1.mp4"],
+            },
+            "2": {
+                "main_image": "https://media.example/product2.jpg",
+                "side_images": [],
+                "model_images": ["https://media.example/model2.jpg"],
+            },
+            "3": {
+                "main_image": "https://media.example/product3.jpg",
+                "side_images": [],
+                "model_videos": ["https://media.example/model3.mp4"],
             },
         }
         sheets = types.SimpleNamespace(update_job=lambda *args: None)
@@ -835,10 +851,12 @@ class FullRepairTests(unittest.TestCase):
                 jobs, accounts, sources, sheets, limit=3
             )
         self.assertEqual(
-            {job["media_selection"] for job in selected},
-            {"model_video:0", "model_video:1", "model_photo:0"},
+            {job["account_id"] for job in selected},
+            {"FB-CD", "FB-BKK", "FB-ISR"},
         )
+        self.assertEqual(len(selected), 3)
         self.assertTrue(all(is_model_media(job) for job in selected))
+        self.assertNotIn("carousel", {job["media_selection"] for job in selected})
 
     def test_unused_youtube_slots_fill_with_model_media_not_product_carousels(self):
         jobs = [
@@ -885,7 +903,7 @@ class FullRepairTests(unittest.TestCase):
             selected = optimized_runner._healthy_candidates(
                 jobs, accounts, sources, sheets, limit=3
             )
-        self.assertEqual(len(selected), 3)
+        self.assertEqual(len(selected), 1)
         self.assertTrue(all(is_model_media(job) for job in selected))
         self.assertEqual({job["account_id"] for job in selected}, {"FB-CD"})
         self.assertNotIn("carousel", {job["media_selection"] for job in selected})
@@ -1125,11 +1143,9 @@ class FullRepairTests(unittest.TestCase):
             selected = optimized_runner._healthy_candidates(
                 jobs, accounts, sources, sheets, limit=2
             )
-        self.assertEqual(
-            {job["media_selection"] for job in selected},
-            {"model_photo:0", "model_photo:1"},
-        )
-        self.assertTrue(all(is_model_media(job) for job in selected))
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["account_id"], "FB-CD")
+        self.assertTrue(str(selected[0]["media_selection"]).startswith("model_photo:"))
 
     def test_healthy_candidates_select_product_when_model_backlog_fails_preflight(self):
         jobs = [

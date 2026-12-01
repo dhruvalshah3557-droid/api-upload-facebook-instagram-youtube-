@@ -7,13 +7,15 @@ publishing, and Instagram carousel ordering. Account selection rotates on every
 
 Quota budget: production is tuned for up to 50 publish attempts/run so every
 publish-ready Facebook, Instagram and YouTube account can receive a turn.
-Instagram and Facebook both get one slot per due account; Instagram keeps a
-configurable per-run cap so the shared Meta app quota is not burst. Unused
-Facebook budget is given to Instagram before YouTube. Unused YouTube/TikTok
-slots (dead OAuth, missing jobs) stay on Facebook/Instagram model photo/video
-instead of product carousels. LINE is excluded while its monthly Messaging
-API quota is exhausted. Maintenance writes remain capped so Google Sheets
-quota has comfortable headroom.
+Instagram and Facebook both get one job per due account per run so posts
+land at the 30-minute spacing instead of bursting the same page. Instagram
+keeps a configurable per-run cap so the shared Meta app quota is not burst.
+Unused Facebook budget is given to Instagram before YouTube. Unused
+YouTube/TikTok slots (dead OAuth, missing jobs) stay on other due
+Facebook/Instagram accounts' model photo/video instead of stacking extra
+posts on a page that already received a turn. LINE is excluded while its
+monthly Messaging API quota is exhausted. Maintenance writes remain capped
+so Google Sheets quota has comfortable headroom.
 """
 import hashlib
 import json
@@ -727,6 +729,34 @@ def _youtube_run_cap(remaining):
     if raw is None or not str(raw).strip():
         return max(0, int(remaining))
     return max(0, int(raw))
+
+
+def _jobs_for_account(platform, wanted, platform_selected):
+    """Facebook/Instagram/TikTok publish once per account per run.
+
+    Leftover platform budget must rotate to a different due account. YouTube
+    is the exception: leftover Shorts stay on the same channel.
+    """
+    if str(platform or "").strip().lower() == "youtube":
+        return max(1, int(wanted) - int(platform_selected))
+    return 1
+
+
+def _selected_account_counts(selected):
+    counts = {}
+    for job in selected or ():
+        account_id = str(job.get("account_id", "") or "").strip()
+        if account_id:
+            counts[account_id] = counts.get(account_id, 0) + 1
+    return counts
+
+
+def _account_has_run_slot(account_id, platform, selected_counts):
+    """True when this account can still take another job in the current run."""
+    taken = int((selected_counts or {}).get(account_id, 0) or 0)
+    if str(platform or "").strip().lower() == "youtube":
+        return True
+    return taken < 1
 
 
 def _used_slots(slots):
@@ -1563,18 +1593,12 @@ def _healthy_candidates(
                             0 if _job_sku(job) == paired_sku else 1,
                         )
                     )
-            # First job is one per account. Extra platform budget stays on
-            # model photo/video so product carousels cannot consume leftover
-            # slots. Unused YouTube/TikTok capacity is filled later.
-            jobs_for_account = 1
-            if platform == "youtube":
-                # YouTube should fill its whole run budget. Model media is
-                # sorted first, so product videos only fill the remainder when
-                # no model media is publishable (for example the Model Photo
-                # Video folder is down).
-                jobs_for_account = max(1, wanted - platform_selected)
-            elif any(is_model_media(job) for job in scan_jobs):
-                jobs_for_account = max(1, wanted - platform_selected)
+            # Facebook/Instagram/TikTok take one job per account so leftover
+            # budget rotates to a different due page. YouTube may fill extra
+            # Shorts on the same channel.
+            jobs_for_account = _jobs_for_account(
+                platform, wanted, platform_selected,
+            )
             account_selected = 0
             already_ids = {id(job) for job in selected}
             tried_ids = set()
@@ -1682,10 +1706,15 @@ def _fill_model_media_leftover(
     facebook_auth_dead=None, youtube_auth_dead=None, youtube_used=0,
     meta_blocked=False,
 ):
-    """Spend unused budget on model photo/video, including YouTube Shorts."""
+    """Spend unused budget on other due accounts' model photo/video.
+
+    Facebook/Instagram never receive a second job in the same run. YouTube
+    Shorts may still fill leftover channel budget.
+    """
     if leftover <= 0:
         return leftover, housekeeping
     already_ids = {id(job) for job in selected}
+    selected_counts = _selected_account_counts(selected)
     order = []
     youtube_cap = _youtube_run_cap(int(limit))
     for platform in ("youtube", "facebook", "instagram"):
@@ -1728,6 +1757,8 @@ def _fill_model_media_leftover(
                     continue
             if platform == "youtube" and youtube_selected >= youtube_cap:
                 continue
+            if not _account_has_run_slot(account_id, platform, selected_counts):
+                continue
             account_jobs = [
                 job for job in jobs_by_account.get(account_id, [])
                 if is_model_media(job) and id(job) not in already_ids
@@ -1763,6 +1794,7 @@ def _fill_model_media_leftover(
                 continue
             selected.append(chosen)
             already_ids.add(id(chosen))
+            selected_counts[account_id] = selected_counts.get(account_id, 0) + 1
             leftover -= 1
             progressed = True
             if platform == "instagram":
