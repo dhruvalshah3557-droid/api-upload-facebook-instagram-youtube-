@@ -120,6 +120,24 @@ class SourceBackupTests(unittest.TestCase):
         self.assertFalse(reader.source_backup_used)
         self.assertEqual(source_backup.load(self.source_path)["count"], 1)
 
+    def test_accounts_falls_back_when_the_read_is_empty(self):
+        from sheets_reader import SheetsReader
+
+        source_backup.save(
+            self.accounts_path,
+            [{"account_id": "FB-X", "platform": "facebook"}],
+            "Accounts",
+        )
+        reader = SheetsReader.__new__(SheetsReader)
+        reader.backup_enabled = True
+        reader.accounts_header_row = 1
+        reader.accounts_ws = types.SimpleNamespace(get_all_records=lambda head: [])
+
+        accounts = reader.get_accounts()
+
+        self.assertEqual(accounts[0]["account_id"], "FB-X")
+        self.assertTrue(reader.accounts_backup_used)
+
     def test_accounts_fallback_is_read_only_for_meta_sync(self):
         from meta_account_sync import sync_accounts
         from sheets_reader import SheetsReader

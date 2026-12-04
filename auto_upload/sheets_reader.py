@@ -594,11 +594,28 @@ class SheetsReader:
                 )
                 return backup["items"]
             raise
-        self.accounts_backup_used = False
-        if accounts and self._backups_enabled():
-            source_backup.maybe_save(
-                source_backup.ACCOUNTS_PATH, accounts, "Accounts"
+        if accounts:
+            self.accounts_backup_used = False
+            if self._backups_enabled():
+                source_backup.maybe_save(
+                    source_backup.ACCOUNTS_PATH, accounts, "Accounts"
+                )
+            return accounts
+        backup = (
+            source_backup.load(source_backup.ACCOUNTS_PATH)
+            if self._backups_enabled()
+            else None
+        )
+        if backup:
+            self.accounts_backup_used = True
+            self.accounts_backup_saved_at = str(backup.get("saved_at", ""))
+            logger.error(
+                "Accounts returned no usable rows; using backup saved %s "
+                "with %s account(s)",
+                self.accounts_backup_saved_at,
+                backup.get("count"),
             )
+            return backup["items"]
         return accounts
 
     @_retry_gsheet
