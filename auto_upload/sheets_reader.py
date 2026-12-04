@@ -208,8 +208,13 @@ class SheetsReader:
             except Exception as exc:
                 # The primary workbook must remain usable if the supplemental
                 # workbook is temporarily unavailable or has not yet been
-                # shared with the service account.
-                logger.warning("Model-media workbook unavailable: %s", exc)
+                # shared with the service account. Source Import is populated
+                # by IMPORTRANGE from this workbook, so log the exact type:
+                # an empty message made a prior multi-hour outage invisible.
+                logger.warning(
+                    "Model-media workbook unavailable: %s: %r",
+                    type(exc).__name__, exc,
+                )
         self.guide_ws = None
         self.guide_error = ""
         try:

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 
@@ -20,6 +21,24 @@ def main():
     skipped = count(r": skipped -", log)
     review = count(r"needs_review|Auto-cleaned|Auto-blocked", log)
     selected = sum(int(x) for x in re.findall(r"-> (\d+) healthy job\(s\) selected", log))
+    # Detect the silent outage where the model-media workbook (the IMPORTRANGE
+    # source behind Source Import) is unreachable: the queue has pending work,
+    # generation sees no source rows, and zero healthy jobs are selected. The
+    # upload step reports success in this case, so fail here to surface it.
+    pending_match = re.search(
+        r"Optimized queue: (\d+) pending -> (\d+) healthy job", log
+    )
+    source_outage = (
+        "Model-media workbook unavailable" in log
+        or "SKU missing from Source Import" in log
+    )
+    generated_nothing = "Generated 0 job(s)" in log and "0 already queued" in log
+    empty_source_outage = bool(
+        pending_match
+        and int(pending_match.group(1)) > 0
+        and int(pending_match.group(2)) == 0
+        and (source_outage or generated_nothing)
+    )
     selected_accounts = []
     seen_accounts = set()
     for account_id in re.findall(r"Selected account (\S+) \(", log):
@@ -65,6 +84,15 @@ def main():
             handle.write(summary)
     print(summary)
 
+    if empty_source_outage:
+        print(
+            "::error::Pending jobs exist but Source Import returned no usable "
+            "products/media. The model-media workbook (IMPORTRANGE source) was "
+            "unavailable. Run the Diagnose Sheet workflow, then re-run production."
+        )
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
