@@ -1,0 +1,75 @@
+name: Auto Upload Relay
+
+# GitHub heavily throttles cron schedules on this repository (production was
+# landing about once a day). workflow_run events are reliable, so each
+# successful production run schedules the next one after the per-account gap.
+# The chain stops when the Publishing Queue has no pending rows. Disable this
+# workflow to return to cron-only scheduling.
+
+on:
+  workflow_run:
+    workflows: ["Auto Upload Production"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: auto-upload-relay
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Wait for per-account upload spacing
+        run: sleep 7200
+
+      - name: Dispatch the next production batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          pending=$(python3 - <<'PY'
+          import json
+          import urllib.parse
+          import urllib.request
+
+          sid = "1jjC4oaWsyqLzG6vT5EwJkVAgJCXGpz_7fWr6wb7OU3o"
+          url = (
+              f"https://docs.google.com/spreadsheets/d/{sid}/gviz/tq"
+              "?tqx=out:json&sheet="
+              + urllib.parse.quote("Publishing Queue")
+          )
+          raw = urllib.request.urlopen(url, timeout=120).read().decode()
+          table = json.loads(raw[raw.find("{"):raw.rfind("}") + 1])["table"]
+          columns = [str(c.get("label", "")) for c in table["cols"]]
+          try:
+              status_index = columns.index("status")
+          except ValueError:
+              status_index = None
+          count = 0
+          for row in table["rows"]:
+              cells = row.get("c", [])
+              value = None
+              if status_index is not None and status_index < len(cells):
+                  value = (cells[status_index] or {}).get("v")
+              if str(value or "").strip().lower() in ("", "pending"):
+                  count += 1
+          print(count)
+          PY
+          ) || pending=1
+          echo "pending jobs: ${pending:-1}"
+          if [ "${pending:-1}" -le 0 ]; then
+            echo "Publishing Queue is empty; relay stops."
+            exit 0
+          fi
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/auto-upload-production.yml/dispatches" \
+            -d '{"ref":"master"}'
+          echo "Next production batch dispatched."

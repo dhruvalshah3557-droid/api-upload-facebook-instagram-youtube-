@@ -106,10 +106,11 @@ jobs:
           MAX_JOBS_PER_RUN: "70"
           MAX_GENERATE_JOBS: "160"
           UPLOAD_INTERVAL_SECONDS: "45"
-          # Keep the same workflow slot busy for several spaced batches so the
-          # throttled GitHub cron still delivers the eight-post daily floor.
-          MAX_BATCHES_PER_RUN: "3"
-          BATCH_REST_SECONDS: "1860"
+          # Accounts have 120-360 minute minimum gaps, so one full batch per run
+          # plus the Auto Upload Relay (roughly every 3 hours) is what actually
+          # delivers the daily floor. Extra batches would find no due accounts.
+          MAX_BATCHES_PER_RUN: "1"
+          BATCH_REST_SECONDS: "0"
           AUTO_ADD_AUDIO: "true"
           APPROVED_VOICEOVER_ENABLED: "true"
           # Audible model videos keep their original sound; music is added only when silent.
