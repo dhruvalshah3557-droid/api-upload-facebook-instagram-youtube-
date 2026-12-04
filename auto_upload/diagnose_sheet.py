@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Read-only diagnostic for the workbook's Source Import tab.
+
+Connects with the service account and prints the raw formulas/values so a
+broken IMPORTRANGE/IMPORTDATA reference can be identified. Never writes.
+"""
+import re
+import sys
+from pathlib import Path
+
+import gspread
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from config import Config
+
+FORMULA_RE = re.compile(r"(IMPORT(?:RANGE|DATA|XML|FEED|HTML)|https?://[^\s\"')]+)", re.I)
+
+
+def _dump_ws(ws, max_rows=8):
+    print(f"\n=== {ws.title} ===")
+    print(f"rows={getattr(ws, 'row_count', '?')} cols={getattr(ws, 'col_count', '?')}")
+    try:
+        got = ws.spreadsheet.values_get(
+            f"'{ws.title}'!A1:DN{max_rows}",
+            params={"valueRenderOption": "FORMULA"},
+        )
+        grid = got.get("values") or []
+    except Exception as exc:
+        print(f"formula read failed: {type(exc).__name__}: {exc}")
+        grid = []
+    if not grid:
+        print("(no rows returned)")
+        return []
+    for i, row in enumerate(grid, start=1):
+        shown = [(j, v) for j, v in enumerate(row, start=1) if str(v).strip()]
+        print(f"row {i}: {shown}")
+    return grid
+
+
+def main():
+    client = gspread.service_account(filename=Config.GOOGLE_SHEET_CREDENTIALS)
+    book = client.open_by_url(Config.GOOGLE_SHEET_URL)
+    print("workbook tabs:", [ws.title for ws in book.worksheets()])
+
+    try:
+        source = book.worksheet(Config.SOURCE_IMPORT_SHEET)
+    except Exception as exc:
+        print(f"cannot open {Config.SOURCE_IMPORT_SHEET}: {exc}")
+        return 1
+
+    grid = _dump_ws(source)
+    try:
+        values = source.get_all_values()
+        print(f"\nSource Import get_all_values rows={len(values)} "
+              f"nonblank_rows={sum(1 for r in values if any(str(c).strip() for c in r))}")
+    except Exception as exc:
+        print(f"get_all_values failed: {type(exc).__name__}: {exc}")
+        values = []
+
+    refs = set()
+    for row in grid:
+        for cell in row:
+            for m in FORMULA_RE.finditer(str(cell)):
+                refs.add(m.group(0))
+
+    ids = set(re.findall(r"spreadsheets/d/([A-Za-z0-9_-]{20,})", " ".join(refs)))
+    for sid in ids:
+        print(f"\nReferenced spreadsheet id: {sid}")
+        try:
+            ref_book = client.open_by_key(sid)
+            print(f"  service account CAN open it: {ref_book.title}")
+            print(f"  tabs: {[ws.title for ws in ref_book.worksheets()]}")
+        except Exception as exc:
+            print(f"  service account CANNOT open it: {type(exc).__name__}: {exc}")
+
+    if Config.MODEL_MEDIA_SHEET_URL:
+        print("\n=== model media workbook ===")
+        try:
+            model_book = client.open_by_url(Config.MODEL_MEDIA_SHEET_URL)
+            print("  OPEN OK:", model_book.title)
+            print("  tabs:", [ws.title for ws in model_book.worksheets()])
+        except Exception as exc:
+            print(f"  OPEN FAILED: {type(exc).__name__}: {exc}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
