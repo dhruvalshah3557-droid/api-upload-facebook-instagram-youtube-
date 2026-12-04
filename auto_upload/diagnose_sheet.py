@@ -80,8 +80,57 @@ def main():
             model_book = client.open_by_url(Config.MODEL_MEDIA_SHEET_URL)
             print("  OPEN OK:", model_book.title)
             print("  tabs:", [ws.title for ws in model_book.worksheets()])
+            try:
+                full = model_book.worksheet("full stock ")
+                full_vals = full.get("A1:EJ3")
+                print("  'full stock ' rows 1-3:")
+                for i, row in enumerate(full_vals, start=1):
+                    shown = [(j, v) for j, v in enumerate(row, start=1) if str(v).strip()]
+                    print(f"    row {i}: {shown[:20]}")
+            except Exception as exc:
+                print(f"  'full stock ' read failed: {type(exc).__name__}: {exc}")
         except Exception as exc:
             print(f"  OPEN FAILED: {type(exc).__name__}: {exc}")
+
+    print("\n=== Source Import values (rows 1-4) ===")
+    for i, row in enumerate(values[:4], start=1):
+        shown = [(j, v) for j, v in enumerate(row, start=1) if str(v).strip()]
+        print(f"value row {i}: {shown[:20]}")
+
+    headers = values[0] if values else []
+    stk_idx = None
+    for j, h in enumerate(headers):
+        if str(h).strip().upper() == "STK":
+            stk_idx = j
+            break
+    print(f"\nheader STK column index (0-based) = {stk_idx}")
+    if stk_idx is not None:
+        data = values[1:]
+        nonblank_sku = [r for r in data if stk_idx < len(r) and str(r[stk_idx]).strip()]
+        print(f"data rows={len(data)} rows_with_STK={len(nonblank_sku)}")
+        print("sample STKs:", [r[stk_idx] for r in nonblank_sku[:10]])
+
+    print("\n=== SheetsReader.get_source_rows() ===")
+    try:
+        from sheets_reader import SheetsReader
+        reader = SheetsReader()
+        sources = reader.get_source_rows()
+        print("parsed sources:", len(sources))
+        print("sample keys:", list(sources)[:10])
+        from collections import Counter
+        status = Counter(
+            str((s or {}).get("source_status", "")).strip().lower()
+            for s in sources.values()
+        )
+        labs = Counter(str((s or {}).get("lab", "")).strip().upper() for s in sources.values())
+        integrity = sum(1 for s in sources.values() if str(s.get("integrity_error", "")).strip())
+        print("source_status counts:", status.most_common(10))
+        print("lab counts:", labs.most_common(10))
+        print("integrity_error rows:", integrity)
+    except Exception as exc:
+        import traceback
+        print(f"get_source_rows failed: {type(exc).__name__}: {exc}")
+        traceback.print_exc()
 
     return 0
 
