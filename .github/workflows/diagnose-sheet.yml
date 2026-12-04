@@ -41,5 +41,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: source-import-backup
-          path: auto_upload/data/source_import_backup.json
+          path: |
+            auto_upload/data/source_import_backup.json
+            auto_upload/data/accounts_backup.json
           if-no-files-found: ignore

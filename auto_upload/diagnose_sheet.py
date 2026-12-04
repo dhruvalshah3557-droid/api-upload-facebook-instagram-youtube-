@@ -127,6 +127,9 @@ def main():
         print("source_status counts:", status.most_common(10))
         print("lab counts:", labs.most_common(10))
         print("integrity_error rows:", integrity)
+        accounts = reader.get_accounts()
+        print("parsed accounts:", len(accounts))
+        print("backup files:", sorted(p.name for p in (Path("data")).glob("*.json")))
     except Exception as exc:
         import traceback
         print(f"get_source_rows failed: {type(exc).__name__}: {exc}")
