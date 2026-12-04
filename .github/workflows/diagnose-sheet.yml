@@ -35,3 +35,11 @@ jobs:
           MODEL_MEDIA_SHEET_URL: https://docs.google.com/spreadsheets/d/1kAD1ASXaaqrBmNHDVMYgj_cfW8pFJPEiRCY8ENutAvQ/edit
           MODEL_MEDIA_SOURCE_SHEET: Model Media FTP
         run: python diagnose_sheet.py
+
+      - name: Upload Source Import backup
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: source-import-backup
+          path: auto_upload/data/source_import_backup.json
+          if-no-files-found: ignore

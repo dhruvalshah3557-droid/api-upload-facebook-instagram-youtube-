@@ -17,12 +17,23 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
+    timeout-minutes: 340
     defaults:
       run:
         working-directory: auto_upload
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Restore Sheet backups
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            auto_upload/data/source_import_backup.json
+            auto_upload/data/accounts_backup.json
+          key: sheet-backups-${{ github.run_id }}
+          restore-keys: |
+            sheet-backups-
 
       - name: Set up Python with pip cache
         uses: actions/setup-python@v7
@@ -92,9 +103,13 @@ jobs:
           ACCOUNTS_SHEET: Accounts
           QUEUE_SHEET: Publishing Queue
           LOG_SHEET: Publishing Log
-          MAX_JOBS_PER_RUN: "30"
-          MAX_GENERATE_JOBS: "80"
+          MAX_JOBS_PER_RUN: "70"
+          MAX_GENERATE_JOBS: "160"
           UPLOAD_INTERVAL_SECONDS: "45"
+          # Keep the same workflow slot busy for several spaced batches so the
+          # throttled GitHub cron still delivers the eight-post daily floor.
+          MAX_BATCHES_PER_RUN: "3"
+          BATCH_REST_SECONDS: "1860"
           AUTO_ADD_AUDIO: "true"
           APPROVED_VOICEOVER_ENABLED: "true"
           # Audible model videos keep their original sound; music is added only when silent.
@@ -138,12 +153,36 @@ jobs:
           META_TOKEN_LINE_CD: ${{ secrets.META_TOKEN_LINE_CD || secrets.LINE_CHANNEL_ACCESS_TOKEN }}
         run: |
           set -o pipefail
-          python optimized_runner.py
+          batches="${MAX_BATCHES_PER_RUN:-3}"
+          rest="${BATCH_REST_SECONDS:-1860}"
+          for batch in $(seq 1 "$batches"); do
+            echo "::group::Upload batch ${batch}/${batches}"
+            before=$(grep -c "uploaded ->" /tmp/auto_upload.log 2>/dev/null || true)
+            set +e
+            python optimized_runner.py
+            rc=$?
+            set -e
+            after=$(grep -c "uploaded ->" /tmp/auto_upload.log 2>/dev/null || true)
+            echo "::endgroup::"
 
-          if grep -Eqi "Sheets connection failed|Google Sheets connection failed" /tmp/auto_upload.log; then
-            echo "ERROR: Auto upload could not connect to Google Sheets."
-            exit 1
-          fi
+            if grep -Eqi "Sheets connection failed|Google Sheets connection failed" /tmp/auto_upload.log; then
+              echo "ERROR: Auto upload could not connect to Google Sheets."
+              exit 1
+            fi
+            if [ "$rc" -ne 0 ]; then
+              echo "ERROR: optimized_runner.py exited ${rc} on batch ${batch}."
+              exit "$rc"
+            fi
+            if [ "${after:-0}" -le "${before:-0}" ]; then
+              echo "Batch ${batch} published nothing; stopping extra batches to avoid a failure loop."
+              break
+            fi
+            if [ "$batch" -lt "$batches" ]; then
+              echo "Resting ${rest}s so per-account minimum spacing is respected..."
+              sleep "$rest"
+              export SKIP_GENERATION=1
+            fi
+          done
 
           # Do not report a green workflow when publishing was actually attempted
           # but every selected job failed. This makes upload outages visible.
@@ -157,6 +196,26 @@ jobs:
               fi
             fi
           fi
+
+      - name: Save Sheet backups
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            auto_upload/data/source_import_backup.json
+            auto_upload/data/accounts_backup.json
+          key: sheet-backups-${{ github.run_id }}
+
+      - name: Upload Sheet backups artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sheet-backups
+          path: |
+            auto_upload/data/source_import_backup.json
+            auto_upload/data/accounts_backup.json
+          if-no-files-found: ignore
 
       - name: Remove runtime credential files
         if: always()

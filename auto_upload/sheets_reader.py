@@ -9,6 +9,7 @@ import time
 from urllib.parse import quote, unquote, urlparse
 
 import gspread
+import source_backup
 from config import Config
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,11 @@ class SheetsReader:
 
     def __init__(self):
         self.client = self._authenticate()
+        self.backup_enabled = True
+        self.source_backup_used = False
+        self.source_backup_saved_at = ""
+        self.accounts_backup_used = False
+        self.accounts_backup_saved_at = ""
         if Config.GOOGLE_SHEET_URL:
             sheet = self.client.open_by_url(Config.GOOGLE_SHEET_URL)
         else:
@@ -564,8 +570,39 @@ class SheetsReader:
                     break
         return rules
 
-    @_retry_gsheet
+    def _backups_enabled(self):
+        return bool(getattr(self, "backup_enabled", False)) and not source_backup.disabled()
+
     def get_accounts(self):
+        try:
+            accounts = self._read_accounts()
+        except Exception as exc:
+            backup = (
+                source_backup.load(source_backup.ACCOUNTS_PATH)
+                if self._backups_enabled()
+                else None
+            )
+            if backup:
+                self.accounts_backup_used = True
+                self.accounts_backup_saved_at = str(backup.get("saved_at", ""))
+                logger.error(
+                    "Accounts read failed (%s: %r); using backup saved %s with %s account(s)",
+                    type(exc).__name__,
+                    exc,
+                    self.accounts_backup_saved_at,
+                    backup.get("count"),
+                )
+                return backup["items"]
+            raise
+        self.accounts_backup_used = False
+        if accounts and self._backups_enabled():
+            source_backup.maybe_save(
+                source_backup.ACCOUNTS_PATH, accounts, "Accounts"
+            )
+        return accounts
+
+    @_retry_gsheet
+    def _read_accounts(self):
         records = self.accounts_ws.get_all_records(head=self.accounts_header_row)
         accounts = []
         for idx, rec in enumerate(records, start=self.accounts_header_row + 1):
@@ -596,8 +633,54 @@ class SheetsReader:
             })
         return accounts
 
-    @_retry_gsheet
     def get_source_rows(self):
+        try:
+            sources = self._read_source_rows()
+        except Exception as exc:
+            backup = (
+                source_backup.load(source_backup.SOURCE_PATH)
+                if self._backups_enabled()
+                else None
+            )
+            if backup:
+                self.source_backup_used = True
+                self.source_backup_saved_at = str(backup.get("saved_at", ""))
+                logger.error(
+                    "Source Import read failed (%s: %r); using backup saved %s "
+                    "with %s SKU(s)",
+                    type(exc).__name__,
+                    exc,
+                    self.source_backup_saved_at,
+                    backup.get("count"),
+                )
+                return backup["items"]
+            raise
+        if sources:
+            self.source_backup_used = False
+            if self._backups_enabled():
+                source_backup.maybe_save(
+                    source_backup.SOURCE_PATH, sources, "Source Import"
+                )
+            return sources
+        backup = (
+            source_backup.load(source_backup.SOURCE_PATH)
+            if self._backups_enabled()
+            else None
+        )
+        if backup:
+            self.source_backup_used = True
+            self.source_backup_saved_at = str(backup.get("saved_at", ""))
+            logger.error(
+                "Source Import returned no usable rows; using backup saved %s "
+                "with %s SKU(s)",
+                self.source_backup_saved_at,
+                backup.get("count"),
+            )
+            return backup["items"]
+        return sources
+
+    @_retry_gsheet
+    def _read_source_rows(self):
         # IMPORTRANGE/source changes can temporarily create duplicate headers.
         # gspread refuses get_all_records in that case and used to stop every
         # upload. Read raw values and keep the first occurrence of each header.
@@ -757,7 +840,16 @@ class SheetsReader:
                 "copy_repair_note": copy_repair_note,
                 "integrity_error": "; ".join(integrity_errors),
             }
-        self._merge_model_media_rows(sources)
+        try:
+            self._merge_model_media_rows(sources)
+        except Exception as exc:
+            # Source Import remains usable without supplemental model media;
+            # the backup snapshot keeps the last good model links.
+            logger.warning(
+                "Model media merge failed: %s: %r",
+                type(exc).__name__,
+                exc,
+            )
         return sources
 
     def get_approved_voiceover(self, sku, language, media_url=""):

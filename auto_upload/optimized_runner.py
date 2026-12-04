@@ -1891,9 +1891,19 @@ def process_optimized():
     _CURRENT_SHEETS = sheets
     # Production previously processed only existing queue rows. Accounts added
     # later could be enabled and verified forever without receiving any jobs.
-    main.run_generate(sheets)
-    main.logger.info("Fair queue generation complete; resetting Sheets quota window")
-    time.sleep(65)
+    # Extra batches inside one workflow run skip generation: the queue already
+    # holds enough work, and re-reading every job key burns Sheets quota.
+    skip_generate = str(os.getenv("SKIP_GENERATION", "")).strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if skip_generate:
+        main.logger.info("Skipping queue generation for this batch")
+    else:
+        main.run_generate(sheets)
+        main.logger.info("Fair queue generation complete; resetting Sheets quota window")
+        time.sleep(65)
     main.read_upload_guide(sheets)
     accounts = {a["account_id"]: a for a in sheets.get_accounts()}
     sources = sheets.get_source_rows()

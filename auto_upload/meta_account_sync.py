@@ -193,6 +193,13 @@ def _matching_blank_facebook(existing, page_name):
 
 def sync_accounts(pages, sheets):
     existing = sheets.get_accounts()
+    if getattr(sheets, "accounts_backup_used", False):
+        # A stale snapshot cannot prove an account is missing, so appending
+        # would create duplicate rows. Skip this reconciliation until Sheets is
+        # readable again; publishing can still use the backup read-only.
+        raise RuntimeError(
+            "Accounts sheet was unreadable; skipping account sync to avoid duplicates"
+        )
     existing_keys = {
         (a.get("platform", "").lower(), str(a.get("platform_account_id", "")))
         for a in existing if a.get("platform_account_id")

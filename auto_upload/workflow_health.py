@@ -25,19 +25,33 @@ def main():
     # source behind Source Import) is unreachable: the queue has pending work,
     # generation sees no source rows, and zero healthy jobs are selected. The
     # upload step reports success in this case, so fail here to surface it.
-    pending_match = re.search(
+    pending_pairs = re.findall(
         r"Optimized queue: (\d+) pending -> (\d+) healthy job", log
     )
-    source_outage = (
-        "Model-media workbook unavailable" in log
+    source_empty = (
+        "Source Import returned no usable rows" in log
+        or "Source Import read failed" in log
         or "SKU missing from Source Import" in log
     )
     generated_nothing = "Generated 0 job(s)" in log and "0 already queued" in log
+    backup_used = bool(re.search(r"using backup saved", log, re.I))
+    backup_saved_at = ""
+    backup_match = re.search(r"using backup saved (\S+) with (\d+) SKU", log)
+    if backup_match:
+        backup_saved_at = backup_match.group(1)
+    # Fail only when nothing could be generated and no backup was available.
+    # When a backup is in use, an empty model-media workbook is expected and
+    # publishing from the snapshot is the intended recovery path.
     empty_source_outage = bool(
-        pending_match
-        and int(pending_match.group(1)) > 0
-        and int(pending_match.group(2)) == 0
-        and (source_outage or generated_nothing)
+        pending_pairs
+        and all(int(selected_count) == 0 for _p, selected_count in pending_pairs)
+        and any(int(pending) > 0 for pending, _s in pending_pairs)
+        and not backup_used
+        and (
+            source_empty
+            or generated_nothing
+            or "Model-media workbook unavailable" in log
+        )
     )
     selected_accounts = []
     seen_accounts = set()
@@ -61,6 +75,13 @@ def main():
         f"| New accounts added disabled | {len(new_accounts)} |",
         f"| Healthy jobs selected | {selected} |",
         f"| Unique accounts selected | {len(selected_accounts)} |",
+        "| Source Import | "
+        + (
+            f"Backup used (saved {backup_saved_at or '?'})"
+            if backup_used
+            else "Live"
+        )
+        + " |",
         f"| Uploaded | {uploaded} |",
         f"| Failed | {failed} |",
         f"| Skipped | {skipped} |",
@@ -84,6 +105,11 @@ def main():
             handle.write(summary)
     print(summary)
 
+    if backup_used:
+        print(
+            "::warning::Source Import was unavailable; publishing from the last "
+            f"saved backup ({backup_saved_at or 'unknown time'})."
+        )
     if empty_source_outage:
         print(
             "::error::Pending jobs exist but Source Import returned no usable "
