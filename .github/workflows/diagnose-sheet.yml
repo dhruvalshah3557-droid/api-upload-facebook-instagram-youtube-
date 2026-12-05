@@ -2,6 +2,11 @@ name: Diagnose Sheet
 
 on:
   workflow_dispatch:
+    inputs:
+      skus:
+        description: "Optional comma/space separated STK values to dump (raw + parsed)"
+        required: false
+        type: string
 
 jobs:
   diagnose:
@@ -34,6 +39,7 @@ jobs:
           SOURCE_IMPORT_SHEET: Source Import
           MODEL_MEDIA_SHEET_URL: https://docs.google.com/spreadsheets/d/1kAD1ASXaaqrBmNHDVMYgj_cfW8pFJPEiRCY8ENutAvQ/edit
           MODEL_MEDIA_SOURCE_SHEET: Model Media FTP
+          DIAGNOSE_SKUS: ${{ inputs.skus }}
         run: python diagnose_sheet.py
 
       - name: Upload Source Import backup

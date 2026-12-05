@@ -4,6 +4,7 @@
 Connects with the service account and prints the raw formulas/values so a
 broken IMPORTRANGE/IMPORTDATA reference can be identified. Never writes.
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -15,6 +16,75 @@ sys.path.insert(0, str(Path(__file__).parent))
 from config import Config
 
 FORMULA_RE = re.compile(r"(IMPORT(?:RANGE|DATA|XML|FEED|HTML)|https?://[^\s\"')]+)", re.I)
+
+
+def _norm_sku(value):
+    text = str(value or "").strip()
+    if re.match(r"^\d+\.0+$", text):
+        return text.split(".")[0]
+    return text
+
+
+def _requested_skus():
+    raw = os.getenv("DIAGNOSE_SKUS", "")
+    return [sku for sku in (_norm_sku(part) for part in re.split(r"[,\s]+", raw)) if sku]
+
+
+def _dump_sku_raw_rows(values):
+    """Print raw Source Import cells for the SKUs in DIAGNOSE_SKUS."""
+    wanted = _requested_skus()
+    if not wanted or not values:
+        return
+    headers = values[0] if values else []
+    stk_idx = next(
+        (i for i, h in enumerate(headers) if str(h).strip().upper() == "STK"),
+        None,
+    )
+    if stk_idx is None:
+        print("\nDIAGNOSE_SKUS set but no STK header was found")
+        return
+    for sku in wanted:
+        print(f"\n--- Source Import raw rows for STK {sku} ---")
+        found = False
+        for row_no, row in enumerate(values[1:], start=2):
+            if stk_idx < len(row) and _norm_sku(row[stk_idx]) == sku:
+                found = True
+                shown = [
+                    (headers[j] if j < len(headers) else j + 1, row[j])
+                    for j in range(len(row))
+                    if str(row[j]).strip()
+                ]
+                print(f"  sheet row {row_no}: {shown}")
+        if not found:
+            print("  (not found)")
+
+
+def _dump_sku_parsed(sources):
+    """Print parsed (post-repair) fields for the SKUs in DIAGNOSE_SKUS."""
+    wanted = _requested_skus()
+    if not wanted:
+        return
+    for sku in wanted:
+        source = sources.get(sku)
+        print(f"\n--- parsed source for STK {sku} ---")
+        if not source:
+            print("  (missing from parsed sources)")
+            continue
+        for key in (
+            "sku", "product_name", "product_link", "details",
+            "copy_repaired", "copy_repair_note", "integrity_error",
+        ):
+            value = str(source.get(key, "") or "").replace("\n", " / ")
+            print(f"  {key}: {value[:300]}")
+        for key in ("facebook_caption", "instagram_caption", "youtube_shorts_caption"):
+            value = str(source.get(key, "") or "").replace("\n", " / ")
+            print(f"  {key}: {value[:200]}")
+        for code, value in (source.get("lang_captions") or {}).items():
+            if str(value or "").strip():
+                print(f"  lang[{code}]: {str(value)[:200]}")
+        for code, value in (source.get("lang_hashtags") or {}).items():
+            if str(value or "").strip():
+                print(f"  lang_tags[{code}]: {str(value)[:120]}")
 
 
 def _dump_ws(ws, max_rows=8):
@@ -57,6 +127,8 @@ def main():
     except Exception as exc:
         print(f"get_all_values failed: {type(exc).__name__}: {exc}")
         values = []
+
+    _dump_sku_raw_rows(values)
 
     refs = set()
     for row in grid:
@@ -127,6 +199,7 @@ def main():
         print("source_status counts:", status.most_common(10))
         print("lab counts:", labs.most_common(10))
         print("integrity_error rows:", integrity)
+        _dump_sku_parsed(sources)
         accounts = reader.get_accounts()
         print("parsed accounts:", len(accounts))
         print("backup files:", sorted(p.name for p in (Path("data")).glob("*.json")))
