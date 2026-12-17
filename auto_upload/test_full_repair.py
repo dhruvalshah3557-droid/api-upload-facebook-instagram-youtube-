@@ -1788,6 +1788,57 @@ class FullRepairTests(unittest.TestCase):
         self.assertTrue(str(colour).endswith(".pickle"))
         self.assertIn("youtube_token_", colour.name)
 
+    def test_shared_asset_lock_blocks_same_filename_across_job_ids(self):
+        photo_job = {
+            "job_id": "298-FB-CD-model_photo-0",
+            "sku": "298",
+            "account_id": "FB-CD",
+            "platform": "facebook",
+            "format": "carousel",
+            "media_selection": "model_photo:0",
+        }
+        jewellery = {
+            "sku": "298",
+            "model_images": [
+                "https://colourdiam.com/Product/Jewellery/Model%20images/298/1.jpeg",
+            ],
+        }
+        alias = {
+            "sku": "298",
+            "model_images": [
+                "https://colourdiam.com/Product/Model%20Photo%20Video/298/1.jpeg",
+            ],
+        }
+        markers = optimized_runner._asset_markers(photo_job, jewellery)
+        self.assertTrue(markers)
+        self.assertEqual(optimized_runner._asset_markers(photo_job, alias), markers)
+
+        other_account = dict(photo_job, account_id="FB-ISR", job_id="298-FB-ISR-model_photo-0")
+        self.assertNotEqual(
+            optimized_runner._asset_markers(other_account, jewellery),
+            markers,
+        )
+
+        updates = []
+        sheets = types.SimpleNamespace(
+            update_job=lambda job, values: updates.append((job, values))
+        )
+        accounts = {
+            "FB-CD": {"enabled": True, "platform": "facebook", "timezone": "UTC"},
+        }
+        with patch("optimized_runner._local_slot_due", return_value=True), \
+             patch("optimized_runner._rotation_rank", return_value=0), \
+             patch("optimized_runner._is_clean_source", return_value=(True, "")), \
+             patch("optimized_runner._media_preflight_reason", return_value=""), \
+             patch("optimized_runner.main.build_caption", return_value="ok"):
+            selected = optimized_runner._healthy_candidates(
+                [photo_job], accounts, {"298": alias}, sheets, limit=1,
+                reserved_fingerprints=set(markers),
+            )
+        self.assertEqual(selected, [])
+        self.assertEqual(updates[0][1]["status"], "skipped")
+        self.assertIn("Duplicate media", updates[0][1]["notes"])
+
 
 if __name__ == "__main__":
     unittest.main()
