@@ -1,7 +1,31 @@
 import logging
 import random
+import re
+import unicodedata
 
 logger = logging.getLogger(__name__)
+
+IG_CAPTION_LIMIT = 2200
+IG_FEED_WINDOW = 125
+IG_HASHTAG_LIMIT = 5
+IG_SHORT_FORM_PLATFORMS = ("instagram", "youtube", "tiktok")
+IG_FILLER_TAGS = {
+    "viral", "fyp", "explore", "explorepage", "foryou", "foryoupage",
+    "trending", "instagood", "love", "follow", "like4like", "reels",
+    "reelsinstagram", "viralreels", "instadaily",
+}
+_INVISIBLE_DELETE = {0x200B, 0x2060, 0xFEFF, 0x00AD, 0x180E}
+_INVISIBLE_SPACE = {0x00A0, 0x202F, 0x2009, 0x2007}
+_TAG_CHAR_START, _TAG_CHAR_END = 0xE0000, 0xE007F
+_IG_SLOP_RE = (
+    (re.compile(r"(?i)\bstop scrolling\b"), ""),
+    (re.compile(r"(?i)\bin today'?s video\b"), ""),
+    (re.compile(r"(?i)\bfollow for more\b"), ""),
+    (re.compile(r"(?i)\btag someone who needs this\b"), ""),
+    (re.compile(r"(?i)\bthe algorithm loves\b"), ""),
+    (re.compile(r"(?i)\brun don'?t walk\b"), ""),
+)
+_URL_RE = re.compile(r"https?://\S+|www\.\S+")
 
 CAPTION_TEMPLATES = {
     "en": [
@@ -288,10 +312,13 @@ def generate_caption(product_info, page_name="", language=""):
         description = ""
     templates = CAPTION_TEMPLATES.get(lang, CAPTION_TEMPLATES["en"])
     template = random.choice(templates)
-    return template.format(title=title[:80], description=description[:100]).strip()
+    return humanize_caption(
+        template.format(title=title[:80], description=description[:100]).strip(),
+        lang,
+    )
 
 
-def generate_hashtags(product_info, page_name="", language=""):
+def generate_hashtags(product_info, page_name="", language="", limit=None):
     value = str(language or "").strip().lower()
     lang = "zh-hant" if value in {"zh-hk", "zh-tw", "zh-mo", "zh-hant"} else value.split("-")[0]
     lang = lang or get_lang(page_name)
@@ -311,4 +338,131 @@ def generate_hashtags(product_info, page_name="", language=""):
             continue
         seen.add(key)
         extra.append(tag)
-    return " ".join(base_tags[:3] + extra[:6])
+    selected = base_tags[:3] + extra[:6]
+    if limit is not None:
+        selected = []
+        seen_out = set()
+        for tag in extra + base_tags:
+            key = tag.casefold()
+            if key in seen_out:
+                continue
+            seen_out.add(key)
+            selected.append(tag)
+            if len(selected) >= max(1, int(limit)):
+                break
+    return " ".join(selected)
+
+
+def hashtag_limit(platform=""):
+    if str(platform or "").strip().lower() in IG_SHORT_FORM_PLATFORMS:
+        return IG_HASHTAG_LIMIT
+    return 10
+
+
+def _protect_urls(text):
+    found = []
+
+    def stash(match):
+        found.append(match.group(0))
+        return f"\x00URL{len(found) - 1}\x00"
+
+    return _URL_RE.sub(stash, str(text or "")), found
+
+
+def _restore_urls(text, found):
+    for index, url in enumerate(found):
+        text = text.replace(f"\x00URL{index}\x00", url)
+    return text
+
+
+def humanize_caption(text, language="en"):
+    raw = str(text or "")
+    if not raw:
+        return ""
+    protected, urls = _protect_urls(raw)
+    cleaned = []
+    for char in protected:
+        code = ord(char)
+        if code in _INVISIBLE_DELETE or _TAG_CHAR_START <= code <= _TAG_CHAR_END:
+            continue
+        if code in _INVISIBLE_SPACE:
+            cleaned.append(" ")
+            continue
+        if unicodedata.category(char) == "Cf" and code not in (
+            0x200C, 0x200D, 0x200E, 0x200F, 0x061C,
+        ):
+            continue
+        cleaned.append(char)
+    text = "".join(cleaned)
+    text = re.sub(r"\s*—\s*", ", ", text)
+    text = re.sub(r"\s*–\s*(?=\d)", "-", text)
+    text = re.sub(r"\s+–\s+", ", ", text)
+    text = text.replace("–", "-")
+    text = (
+        text.replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u2026", "...")
+    )
+    lang = str(language or "en").split("-")[0].lower()
+    if lang in ("", "en"):
+        for pattern, replacement in _IG_SLOP_RE:
+            text = pattern.sub(replacement, text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r",\s*([,.;:!?])", r"\1", text)
+    return _restore_urls(text, urls).strip()
+
+
+def _split_hashtags(caption):
+    text = str(caption or "").strip()
+    tags = re.findall(r"(?:^|\s)(#[^\s#]+)", text)
+    body = re.sub(r"(?:^|\s)#[^\s#]+", "", text)
+    body = re.sub(r"[ \t]{2,}", " ", body)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    return body, tags
+
+
+def _shorten_first_line(body, limit=IG_FEED_WINDOW):
+    text = str(body or "").strip()
+    if not text:
+        return ""
+    lines = text.split("\n", 1)
+    first = lines[0].strip()
+    rest = lines[1] if len(lines) > 1 else ""
+    if len(first) <= limit:
+        return text
+    cut = first.rfind(" ", 0, limit)
+    if cut < 40:
+        cut = limit
+    head = first[:cut].rstrip()
+    tail = first[cut:].lstrip()
+    parts = [part for part in (head, tail, rest) if part]
+    return "\n".join(parts).strip()
+
+
+def finish_caption(caption, platform="", language="en"):
+    platform = str(platform or "").strip().lower()
+    text = humanize_caption(caption, language)
+    if platform not in IG_SHORT_FORM_PLATFORMS:
+        return text
+    body, tags = _split_hashtags(text)
+    kept = []
+    seen = set()
+    for tag in tags:
+        token = tag.lstrip("#")
+        key = token.casefold()
+        if not token or key in seen or key in IG_FILLER_TAGS:
+            continue
+        seen.add(key)
+        kept.append("#" + token)
+        if len(kept) >= IG_HASHTAG_LIMIT:
+            break
+    body = _shorten_first_line(body)
+    if len(body) > IG_CAPTION_LIMIT:
+        body = body[:IG_CAPTION_LIMIT].rstrip()
+    if kept:
+        return f"{body}\n\n{' '.join(kept)}" if body else " ".join(kept)
+    return body

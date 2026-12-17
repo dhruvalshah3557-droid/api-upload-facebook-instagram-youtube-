@@ -10,7 +10,12 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from caption_generator import generate_caption, generate_hashtags
+from caption_generator import (
+    finish_caption,
+    generate_caption,
+    generate_hashtags,
+    hashtag_limit,
+)
 from config import Config
 from facebook_uploader import FacebookUploader
 from instagram_uploader import (
@@ -693,17 +698,33 @@ def _product_hashtag_keywords(source):
     return keywords
 
 
-def _product_specific_hashtags(source, lang, account_name=""):
+def _product_attribute_hashtags(source):
+    tags = []
+    seen = set()
+    for kw in _product_hashtag_keywords(source):
+        clean = "".join(ch for ch in str(kw or "").replace("-", "") if ch.isalnum())
+        if not clean:
+            continue
+        key = clean.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        tags.append(f"#{clean}")
+    return " ".join(tags)
+
+
+def _product_specific_hashtags(source, lang, account_name="", limit=10):
     """Native market tags plus product attributes so each SKU is unique."""
     product_info = {
         "title": _product_title(source),
         "keywords": _product_hashtag_keywords(source),
     }
     generated = generate_hashtags(product_info, account_name, lang)
+    extras = _product_attribute_hashtags(source)
     if lang == "en":
-        return generated
+        return _merge_hashtags(extras, generated, limit=limit)
     market = _REGIONAL_FALLBACK_HASHTAGS.get(lang, "")
-    return _merge_hashtags(market, generated, limit=10)
+    return _merge_hashtags(extras, market, generated, limit=limit)
 
 
 def _sheet_hashtags_are_generic(value):
@@ -714,17 +735,21 @@ def _sheet_hashtags_are_generic(value):
     return bool(tokens) and all(token in _GENERIC_HASHTAG_KEYS for token in tokens)
 
 
-def _caption_hashtags(source, lang, account_name=""):
+def _caption_hashtags(source, lang, account_name="", platform=""):
     """Prefer unique product tags; keep native market tags for regional pages."""
-    product_tags = _product_specific_hashtags(source, lang, account_name)
+    limit = hashtag_limit(platform)
+    extras = _product_attribute_hashtags(source)
+    product_tags = _product_specific_hashtags(
+        source, lang, account_name, limit=limit
+    )
     if lang == "en":
         sheet_tags = _normalize_hashtags(source.get("hashtags", ""))
         if sheet_tags and not _sheet_hashtags_are_generic(sheet_tags):
-            return _merge_hashtags(sheet_tags, product_tags, limit=10)
+            return _merge_hashtags(extras, sheet_tags, product_tags, limit=limit)
         return product_tags
     localized = _normalize_hashtags((source.get("lang_hashtags") or {}).get(lang))
     if localized and not _sheet_hashtags_are_generic(localized):
-        return _merge_hashtags(localized, product_tags, limit=10)
+        return _merge_hashtags(extras, localized, product_tags, limit=limit)
     return product_tags
 
 
@@ -797,7 +822,7 @@ def build_caption(job, source, account):
     account_name = account.get("account_name", "")
 
     lang_captions = source.get("lang_captions", {})
-    tags = _caption_hashtags(source, lang, account_name)
+    tags = _caption_hashtags(source, lang, account_name, platform)
     if lang != "en" and lang not in _REGIONAL_FALLBACK_HASHTAGS:
         raise ValueError(
             f"Missing required {lang} regional hashtags; refusing English fallback"
@@ -859,8 +884,12 @@ def build_caption(job, source, account):
         caption_text = f"{auto_caption}\n\n{tags}" if tags else auto_caption
 
     _validate_caption_product_match(caption_text, source)
-    return _append_product_link(
-        caption_text, source, lang, platform, str(job.get("account_id", "") or "")
+    return finish_caption(
+        _append_product_link(
+            caption_text, source, lang, platform, str(job.get("account_id", "") or "")
+        ),
+        platform,
+        lang,
     )
 
 
