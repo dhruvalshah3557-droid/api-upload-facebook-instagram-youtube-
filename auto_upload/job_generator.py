@@ -120,7 +120,7 @@ def _make_job(sku, account_id, platform, fmt, media_selection, account):
     }
 
 
-MODEL_VIDEO_UPLOADS_ENABLED = True
+MODEL_VIDEO_UPLOADS_ENABLED = False
 
 
 def model_video_uploads_enabled():

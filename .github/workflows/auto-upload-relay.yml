@@ -35,13 +35,14 @@ jobs:
           set -o pipefail
           pending=$(python3 - <<'PY'
           import json
+          import os
           import urllib.parse
           import urllib.request
 
           sid = "1jjC4oaWsyqLzG6vT5EwJkVAgJCXGpz_7fWr6wb7OU3o"
           url = (
-              f"https://docs.google.com/spreadsheets/d/{sid}/gviz/tq"
-              "?tqx=out:json&sheet="
+              "https://docs.google.com/spreadsheets/d/%s/gviz/tq" % sid
+              + "?tqx=out:json&sheet="
               + urllib.parse.quote("Publishing Queue")
           )
           raw = urllib.request.urlopen(url, timeout=120).read().decode()
@@ -51,13 +52,26 @@ jobs:
               status_index = columns.index("status")
           except ValueError:
               status_index = None
+          try:
+              selection_index = columns.index("media_selection")
+          except ValueError:
+              selection_index = None
+          enabled = (
+              os.environ.get("MODEL_VIDEO_UPLOADS_ENABLED", "").strip().lower()
+              in ("1", "true", "yes")
+          )
           count = 0
           for row in table["rows"]:
               cells = row.get("c", [])
-              value = None
+              value = ""
               if status_index is not None and status_index < len(cells):
-                  value = (cells[status_index] or {}).get("v")
-              if str(value or "").strip().lower() in ("", "pending"):
+                  value = (cells[status_index] or {}).get("v") or ""
+              selection = ""
+              if selection_index is not None and selection_index < len(cells):
+                  selection = str((cells[selection_index] or {}).get("v") or "")
+              if not enabled and selection.startswith("model_video:"):
+                  continue
+              if str(value).strip().lower() in ("", "pending"):
                   count += 1
           print(count)
           PY

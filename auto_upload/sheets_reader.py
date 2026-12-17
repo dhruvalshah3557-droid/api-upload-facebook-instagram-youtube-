@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote, urlparse
 import gspread
 import source_backup
 from config import Config
+from job_generator import is_model_video, model_video_uploads_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -943,6 +944,9 @@ class SheetsReader:
         for idx, rec in enumerate(records, start=self.queue_header_row + 1):
             status = str(rec.get("status", "")).strip().lower()
             if status in self.SKIP_STATUSES:
+                continue
+            selection = str(rec.get("media_selection", "")).strip()
+            if not model_video_uploads_enabled() and is_model_video({"media_selection": selection}):
                 continue
             job_id = str(rec.get("job_id", "")).strip()
             if not job_id:

@@ -1431,16 +1431,20 @@ def run_generate(sheets=None):
             next_pass = []
             for account_id in ids:
                 bucket = missing_by_account[account_id]
-                idx = next(
-                    (
-                        i for i, job in enumerate(bucket)
-                        if is_model_media(job) is want_model
-                    ),
-                    None,
-                )
+                idx = None
+                for i, job in enumerate(bucket):
+                    if is_model_video(job) and not model_video_uploads_enabled():
+                        continue
+                    if is_model_media(job) is want_model:
+                        idx = i
+                        break
                 if idx is not None and len(new_jobs) < cap:
                     new_jobs.append(bucket.pop(idx))
-                if any(is_model_media(job) is want_model for job in bucket):
+                if any(
+                    not (is_model_video(job) and not model_video_uploads_enabled())
+                    and is_model_media(job) is want_model
+                    for job in bucket
+                ):
                     next_pass.append(account_id)
             ids = next_pass
 

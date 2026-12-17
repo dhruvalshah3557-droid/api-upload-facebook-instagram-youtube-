@@ -130,7 +130,7 @@ class FullRepairTests(unittest.TestCase):
             )
         self.assertEqual(selected[0]["media_selection"], "model_video:0")
 
-    def test_model_video_uploads_are_enabled_by_default(self):
+    def test_model_video_uploads_are_disabled_by_default(self):
         jobs = [
             {"job_id": "1-FB-CD-carousel", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 40, "attempts": 0, "notes": ""},
             {"job_id": "1-FB-CD-model_photo-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "model_photo:0", "row": 20, "attempts": 0, "notes": ""},
@@ -154,7 +154,8 @@ class FullRepairTests(unittest.TestCase):
             selected = optimized_runner._healthy_candidates(
                 jobs, accounts, sources, sheets, limit=2
             )
-        self.assertEqual([job["media_selection"] for job in selected], ["model_video:0"])
+        self.assertFalse(optimized_runner.model_video_uploads_enabled())
+        self.assertEqual([job["media_selection"] for job in selected], ["model_photo:0"])
         self.assertEqual([job["account_id"] for job in selected], ["FB-CD"])
 
     def test_instagram_model_photo_outranks_product_carousel(self):

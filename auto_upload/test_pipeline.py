@@ -269,8 +269,9 @@ def test_generate_queues_model_media_before_product_media():
         main.run_generate(fake)
     selections = [job["media_selection"] for job in fake.appended_jobs]
     assert set(selections) == {
-        "model_video:0", "model_photo:0", "product_video", "carousel"
+        "model_photo:0", "product_video", "carousel"
     }, selections
+    assert not any(sel.startswith("model_video:") for sel in selections), selections
     print("OK test_generate_queues_model_media_before_product_media")
 
 
@@ -287,7 +288,7 @@ def test_round_robin_prefers_model_media_within_platform():
     print("OK test_round_robin_prefers_model_media_within_platform")
 
 
-def test_process_pending_publishes_model_video_jobs_first():
+def test_process_pending_skips_disabled_model_video_jobs():
     accounts = [_account("FB-A")]
     sources = {"100": _source("100")}
     jobs = [
@@ -309,12 +310,12 @@ def test_process_pending_publishes_model_video_jobs_first():
          patch("main.publish_job", side_effect=fake_publish), \
          patch("main.time.sleep"):
         main.process_pending(fake)
-    # Model video must be published before the product carousel.
-    assert calls[0] == "100-FB-A-model_video-0", calls
+    # Disabled model video jobs must not be published.
+    assert calls == ["100-FB-A-carousel"], calls
     status_by_job = {job["job_id"]: job["status"] for job in fake.queue_rows}
-    assert status_by_job["100-FB-A-model_video-0"] == Config.JOB_STATUS_UPLOADED
+    assert status_by_job["100-FB-A-model_video-0"] == "pending"
     assert status_by_job["100-FB-A-carousel"] == Config.JOB_STATUS_UPLOADED
-    print("OK test_process_pending_publishes_model_video_jobs_first")
+    print("OK test_process_pending_skips_disabled_model_video_jobs")
 
 
 def test_generate_is_idempotent():
@@ -326,8 +327,8 @@ def test_generate_is_idempotent():
     with patch.object(Config, "MAX_GENERATE_JOBS", 5):
         main.run_generate(fake)
         first_count = len(fake.appended_jobs)
-        # 1 FB account x (model_video + carousel + product_video) = 3 jobs
-        assert first_count == 3, f"expected 3 jobs, got {first_count}"
+        # 1 FB account x (carousel + product_video) = 2 jobs (model video disabled)
+        assert first_count == 2, f"expected 2 jobs, got {first_count}"
 
         # Second identical run must append NOTHING new.
         main.run_generate(fake)
@@ -336,7 +337,7 @@ def test_generate_is_idempotent():
         # A brand-new SKU appears -> only its missing jobs are added.
         fake.source_rows["200"] = _source("200")
         main.run_generate(fake)
-        assert len(fake.appended_jobs) == first_count + 3
+        assert len(fake.appended_jobs) == first_count + 2
 
     # No duplicate unique keys ever.
     keys = [main.job_unique_key(j) for j in fake.appended_jobs]
@@ -492,8 +493,8 @@ def test_generate_new_platforms():
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
     jobs = fake.appended_jobs
-    # 3 platforms x (model_video + carousel + product_video) = 9 jobs
-    assert len(jobs) == 9, f"expected 9 jobs, got {len(jobs)}"
+    # 3 platforms x (carousel + product_video) = 6 jobs (model video disabled)
+    assert len(jobs) == 6, f"expected 6 jobs, got {len(jobs)}"
     platforms = {j["platform"] for j in jobs}
     assert platforms == {"line", "wechat", "pinterest"}
     formats = {j["format"] for j in jobs}
@@ -503,7 +504,7 @@ def test_generate_new_platforms():
     # Idempotent on second run.
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
-    assert len(fake.appended_jobs) == 9, "duplicate jobs generated for new platforms"
+    assert len(fake.appended_jobs) == 6, "duplicate jobs generated for new platforms"
     print("OK test_generate_new_platforms")
 
 
@@ -1110,11 +1111,11 @@ def test_youtube_jobs_are_queued_when_only_product_images_mismatch():
         if job["status"] != "needs_review"
     }
     assert ("YT-CD", "product_video") in selections, jobs
-    # Model video 0 belongs to this SKU, so it is queued; video 1 does not.
-    assert ("YT-CD", "model_video:0") in selections, jobs
+    # Model videos are disabled by default, so none are queued.
+    assert ("YT-CD", "model_video:0") not in selections, jobs
     assert ("YT-CD", "model_video:1") not in selections, jobs
     assert ("YT-CD", "model_photo:0") not in selections, jobs
-    assert ("FB-CD", "model_video:0") in selections, jobs
+    assert ("FB-CD", "model_video:0") not in selections, jobs
     assert ("FB-CD", "model_video:1") not in selections, jobs
     assert ("FB-CD", "carousel") not in selections, jobs
     assert ("FB-CD", "product_video") not in selections, jobs
@@ -1142,7 +1143,7 @@ def test_youtube_queues_model_photos_like_instagram():
     }
     assert ("IG-CD", "model_photo:0", "carousel") in selections, jobs
     assert ("YT-CD", "model_photo:0", "video") in selections, jobs
-    assert ("YT-CD", "model_video:0", "video") in selections, jobs
+    assert ("YT-CD", "model_video:0", "video") not in selections, jobs
     assert ("YT-CD", "product_video", "video") in selections, jobs
     assert not any(
         job["account_id"] == "YT-CD" and job["media_selection"] == "carousel"
@@ -1214,7 +1215,7 @@ def test_ffprobe_timeout_is_not_broken_media():
 if __name__ == "__main__":
     test_generate_queues_model_media_before_product_media()
     test_round_robin_prefers_model_media_within_platform()
-    test_process_pending_publishes_model_video_jobs_first()
+    test_process_pending_skips_disabled_model_video_jobs()
     test_generate_is_idempotent()
     test_generate_uses_stable_job_id_when_mutable_key_drifted()
     test_generate_skips_unlinked_instagram_placeholders()

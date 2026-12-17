@@ -1225,7 +1225,10 @@ def _account_scan_jobs(account_jobs, limit=PER_ACCOUNT_SCAN_LIMIT):
     """
     jobs = list(account_jobs or ())
     if not model_video_uploads_enabled():
-        jobs = [job for job in jobs if not is_model_video(job)]
+        jobs = [
+            job for job in jobs
+            if not str(job.get("media_selection", "") or "").startswith("model_video:")
+        ]
     limit = max(1, int(limit))
     if len(jobs) <= limit:
         return jobs
@@ -1296,6 +1299,8 @@ def _accept_healthy_job(
 ):
     """Return (job, housekeeping) when the candidate is publishable, else (None, housekeeping)."""
     if job is None or not account:
+        return None, housekeeping, ""
+    if is_model_video(job) and not model_video_uploads_enabled():
         return None, housekeeping, ""
     if _is_locked(job) or _known_unusable_pending(job):
         return None, housekeeping, ""
