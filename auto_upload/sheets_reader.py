@@ -472,6 +472,29 @@ class SheetsReader:
         segment_set = set(segments)
         return all(token in segment_set for token in tokens)
 
+    _STOCK_REF_RE = re.compile(
+        r"(?i)\b(?:stock|stk|sku)\s*(?:no\.?|number|#|:)?\s*([0-9][0-9_\-]*)"
+    )
+
+    @classmethod
+    def _stock_ref_matches_sku(cls, ref, sku):
+        ref_n = re.sub(r"\.0$", "", str(ref or "").strip().lower())
+        sku_n = re.sub(r"\.0$", "", str(sku or "").strip().lower())
+        if not ref_n or not sku_n:
+            return True
+        if ref_n == sku_n:
+            return True
+        sku_tokens = cls._sku_path_tokens(sku_n)
+        ref_tokens = cls._sku_path_tokens(ref_n)
+        return bool(sku_tokens) and all(token in ref_tokens for token in sku_tokens)
+
+    @classmethod
+    def _copy_mentions_other_sku(cls, text, sku):
+        for ref in cls._STOCK_REF_RE.findall(str(text or "")):
+            if not cls._stock_ref_matches_sku(ref, sku):
+                return ref
+        return ""
+
     @classmethod
     def _canonical_product_link(cls, sku, existing_link=""):
         """Return the canonical product page for a simple numeric SKU.
@@ -798,20 +821,40 @@ class SheetsReader:
             hashtags = self._pick(rec, "HASHTAGS", "Hashtags")
             copy_repaired = False
             copy_repair_note = ""
-            if product_link and not self._url_matches_sku(product_link, sku):
+            link_sku_mismatch = bool(
+                product_link and not self._url_matches_sku(product_link, sku)
+            )
+            copy_drift_ref = ""
+            if not link_sku_mismatch:
+                copy_fields = [
+                    product_name, product_description, facebook_caption,
+                    instagram_caption, youtube_shorts_caption, hashtags,
+                    *lang_captions.values(), *lang_hashtags.values(),
+                ]
+                for value in copy_fields:
+                    other = self._copy_mentions_other_sku(value, sku)
+                    if other:
+                        copy_drift_ref = other
+                        break
+            if link_sku_mismatch or copy_drift_ref:
                 # The copy block (name/link/captions/hashtags) can drift onto a
                 # different product while DETAILS and every media URL stay tied
                 # to this STK. Rebuild the copy from DETAILS so the SKU still
                 # publishes with correct text instead of being blocked forever.
                 canonical_link = self._canonical_product_link(sku, product_link)
-                if canonical_link:
+                can_rebuild = bool(canonical_link) or (
+                    product_link and self._url_matches_sku(product_link, sku)
+                )
+                if can_rebuild:
                     copy_repaired = True
+                    drift_detail = product_link if link_sku_mismatch else copy_drift_ref
                     copy_repair_note = (
                         "Copy repaired: PRODUCT LINK/NAME/captions referenced "
-                        f"another product ({product_link}); rebuilt from DETAILS "
+                        f"another product ({drift_detail}); rebuilt from DETAILS "
                         f"for STK {sku}. Spot-check before relying on this copy."
                     )
-                    product_link = canonical_link
+                    if link_sku_mismatch:
+                        product_link = canonical_link
                     product_name = self._product_name_from_details(details, sku)
                     product_description = ""
                     facebook_caption = ""

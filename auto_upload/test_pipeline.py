@@ -1212,6 +1212,63 @@ def test_ffprobe_timeout_is_not_broken_media():
     print("OK test_ffprobe_timeout_is_not_broken_media")
 
 
+def test_caption_stock_reference_blocks_other_product():
+    source = _source("7801")
+    source["product_name"] = "1.24 ct Fancy Brownish Greenish Yellow Diamond Ring"
+    source["product_link"] = "https://colourdiam.com/productdetail/7801"
+    source["instagram_caption"] = "Sign up with our stylist.\nStock 8553."
+    reason = main._caption_product_mismatch_reason(source["instagram_caption"], source)
+    assert "8553" in reason, reason
+
+    compound = _source("665_142")
+    compound["product_link"] = "https://colourdiam.com/productdetail/Menu/665/142"
+    compound["instagram_caption"] = "Radiant pair.\nStock 665_142."
+    assert main._caption_product_mismatch_reason(compound["instagram_caption"], compound) == ""
+
+    own = _source("7801")
+    own["product_link"] = "https://colourdiam.com/productdetail/7801"
+    own["instagram_caption"] = "Elegant ring.\nStock 7801."
+    assert main._caption_product_mismatch_reason(own["instagram_caption"], own) == ""
+    print("OK test_caption_stock_reference_blocks_other_product")
+
+
+def test_caption_product_link_blocks_other_sku_link():
+    source = _source("7801")
+    source["product_link"] = "https://colourdiam.com/productdetail/7801"
+    caption = "View product: https://colourdiam.com/productdetail/8553"
+    reason = main._caption_product_mismatch_reason(caption, source)
+    assert "another product" in reason, reason
+    print("OK test_caption_product_link_blocks_other_sku_link")
+
+
+def test_source_import_repairs_caption_that_mentions_other_stock():
+    from sheets_reader import SheetsReader
+
+    reader = SheetsReader.__new__(SheetsReader)
+    reader.SOURCE_HEADER_ROW = 1
+    reader.source_ws = types.SimpleNamespace(get_all_values=lambda: [
+        ["STK", "DETAILS", "PRODUCT LINK", "PRODUCT NAME",
+         "INSTAGRAM CAPTION", "HASHTAGS", "image1 link"],
+        [
+            "7801",
+            "0.4 Ct Very Light Yellow Green VS2\n18K  Ring : 3.290 gram\nMain Stone - 1 Pcs - 0.40 Cts",
+            "https://colourdiam.com/productdetail/7801",
+            "1.24 ct Fancy Brownish Greenish Yellow Diamond Ring",
+            "Fancy Brownish Greenish Yellow brings this ring into focus.\nStock 8553.",
+            "#1_24Carat #VS2Clarity",
+            "https://colourdiam.com/Product/Jewellery/7801/white45/center.jpg",
+        ],
+    ])
+    source = reader.get_source_rows()["7801"]
+    assert source["copy_repaired"] is True
+    assert "8553" in source["copy_repair_note"]
+    assert "Very Light Yellow Green" in source["product_name"]
+    assert source["instagram_caption"] == ""
+    assert source["hashtags"] == ""
+    assert source["integrity_error"] == ""
+    print("OK test_source_import_repairs_caption_that_mentions_other_stock")
+
+
 if __name__ == "__main__":
     test_generate_queues_model_media_before_product_media()
     test_round_robin_prefers_model_media_within_platform()
@@ -1251,4 +1308,7 @@ if __name__ == "__main__":
     test_youtube_caption_matches_instagram()
     test_dns_and_integrity_preflight_failures_are_retried()
     test_ffprobe_timeout_is_not_broken_media()
+    test_caption_stock_reference_blocks_other_product()
+    test_caption_product_link_blocks_other_sku_link()
+    test_source_import_repairs_caption_that_mentions_other_stock()
     print("All pipeline tests passed.")
