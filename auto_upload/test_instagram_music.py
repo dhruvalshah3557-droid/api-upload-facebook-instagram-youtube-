@@ -194,11 +194,100 @@ class InstagramMusicRotationTests(unittest.TestCase):
         uploader.ig_user_id = "123"
         uploader.access_token = "token"
         uploader.page_name = "Colour Diam"
-        with mock.patch.object(uploader, "_create_resumable_reel", return_value="container") as create, \
+        with mock.patch.object(uploader, "_catalog_audio_candidate", return_value=("", "unknown")), \
+             mock.patch.object(uploader, "_create_resumable_reel", return_value="container") as create, \
              mock.patch.object(uploader, "_publish_container", return_value={"id": "post"}), \
              mock.patch("instagram_uploader.time.sleep"):
             uploader.upload("https://cdn.example/media?id=45", "caption", force_video=True)
         self.assertEqual(create.call_args.args[0], "https://cdn.example/media?id=45")
+
+    def test_catalog_audio_is_attached_to_url_reel_container(self):
+        uploader = InstagramUploader.__new__(InstagramUploader)
+        uploader.ig_user_id = "123"
+        uploader.access_token = "token"
+        uploader.page_name = "Colour Diam Vietnam"
+        config = '{"audio_id":"track-1","audio_volume":80,"video_volume":60}'
+        with mock.patch.object(uploader, "_catalog_audio_candidate", return_value=(config, "missing")), \
+             mock.patch.object(uploader, "_create_url_reel", return_value="container") as create, \
+             mock.patch.object(uploader, "_create_resumable_reel") as resumable, \
+             mock.patch.object(uploader, "_publish_container", return_value={"id": "post"}), \
+             mock.patch("instagram_uploader.time.sleep"):
+            uploader.upload("https://media.example/reel.mp4", "caption")
+        create.assert_called_once()
+        self.assertEqual(create.call_args.kwargs["audio_configuration"], config)
+        resumable.assert_not_called()
+
+    def test_url_reel_posts_audio_configuration(self):
+        uploader = InstagramUploader.__new__(InstagramUploader)
+        uploader.ig_user_id = "123"
+        uploader.access_token = "token"
+        uploader.page_name = "Colour Diam"
+        uploader._ensure_not_rate_limited = lambda: None
+        config = '{"audio_id":"track-1","audio_volume":80,"video_volume":60}'
+        with mock.patch("instagram_uploader._cover_is_publicly_fetchable", return_value=True), \
+             mock.patch("instagram_uploader.requests.post", return_value=_ContainerResponse()) as post:
+            container = uploader._create_url_reel(
+                "https://media.example/reel.mp4", "caption",
+                cover_url="https://media.example/cover.jpg",
+                audio_configuration=config,
+            )
+        self.assertEqual(container, "container-1")
+        params = post.call_args.kwargs["data"]
+        self.assertEqual(params["media_type"], "REELS")
+        self.assertEqual(params["video_url"], "https://media.example/reel.mp4")
+        self.assertEqual(params["audio_configuration"], config)
+        self.assertEqual(params["share_to_feed"], "true")
+        self.assertEqual(params["cover_url"], "https://media.example/cover.jpg")
+
+    def test_catalog_audio_is_skipped_for_audible_original(self):
+        uploader = InstagramUploader.__new__(InstagramUploader)
+        uploader.ig_user_id = "123"
+        uploader.access_token = "token"
+        uploader.page_name = "Colour Diam"
+        with mock.patch.dict(
+            "os.environ",
+            {"IG_AUTO_TRENDING_AUDIO": "true", "IG_USE_AUDIO_CATALOG": "true"},
+            clear=True,
+        ), mock.patch.object(uploader, "_remote_audio_state", return_value="audible"), \
+             mock.patch.object(uploader, "_trending_audio_configuration") as catalog:
+            config, state = uploader._catalog_audio_candidate("https://media.example/reel.mp4")
+        self.assertEqual((config, state), ("", "audible"))
+        catalog.assert_not_called()
+
+    def test_catalog_audio_skipped_when_unknown_audio_state(self):
+        uploader = InstagramUploader.__new__(InstagramUploader)
+        uploader.ig_user_id = "123"
+        uploader.access_token = "token"
+        uploader.page_name = "Colour Diam"
+        with mock.patch.dict(
+            "os.environ",
+            {"IG_AUTO_TRENDING_AUDIO": "true", "IG_USE_AUDIO_CATALOG": "true"},
+            clear=True,
+        ), mock.patch.object(uploader, "_remote_audio_state", return_value="unknown"), \
+             mock.patch.object(uploader, "_trending_audio_configuration") as catalog:
+            config, state = uploader._catalog_audio_candidate("https://media.example/reel.mp4")
+        self.assertEqual((config, state), ("", "unknown"))
+        catalog.assert_not_called()
+
+    def test_catalog_audio_uses_missing_audio_state_and_voiceover_skips(self):
+        uploader = InstagramUploader.__new__(InstagramUploader)
+        uploader.ig_user_id = "123"
+        uploader.access_token = "token"
+        uploader.page_name = "Colour Diam"
+        with mock.patch.dict(
+            "os.environ",
+            {"IG_AUTO_TRENDING_AUDIO": "true", "IG_USE_AUDIO_CATALOG": "true"},
+            clear=True,
+        ), mock.patch.object(uploader, "_remote_audio_state", return_value="missing"), \
+             mock.patch.object(uploader, "_trending_audio_configuration", return_value="{\"audio_id\":\"1\"}") as catalog:
+            config, state = uploader._catalog_audio_candidate("https://media.example/reel.mp4")
+            voice_config, _ = uploader._catalog_audio_candidate(
+                "https://media.example/reel.mp4",
+                voiceover={"script": "hello", "voice_name": "en"},
+            )
+        self.assertEqual((config, state), ('{"audio_id":"1"}', "missing"))
+        self.assertEqual(voice_config, "")
+        self.assertEqual(catalog.call_count, 1)
 
     def test_resumable_reel_preserves_attempt_on_rate_limit(self):
         uploader = InstagramUploader.__new__(InstagramUploader)

@@ -8,7 +8,14 @@ import time
 from pathlib import Path
 
 import requests
-from media_prep import _download_bytes, audio_state, prepare_video, video_layout_from_bytes
+from media_prep import (
+    _download_bytes,
+    _env_true,
+    _fresh_media_url,
+    audio_state,
+    prepare_video,
+    video_layout_from_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +154,36 @@ _UNFETCHABLE_MEDIA_MARKERS = (
     "the parameter image_url",
     "the parameter video_url",
 )
+_AUDIO_CONFIGURATION_MARKERS = (
+    "audio_configuration",
+    "audio_id",
+    "audio_volume",
+    "video_volume",
+    "ig_audio",
+    "audio asset",
+    "audio track",
+)
+
+
+def _is_audio_configuration_error(error, result=None):
+    """True when a URL Reel container was rejected only because of catalog audio."""
+    blob = " ".join((
+        str((error or {}).get("message", "") or ""),
+        str((error or {}).get("error_user_msg", "") or ""),
+        str((error or {}).get("error_user_title", "") or ""),
+        str(result or ""),
+    )).lower()
+    return any(marker in blob for marker in _AUDIO_CONFIGURATION_MARKERS)
+
+
+class _UnfetchableMediaError(Exception):
+    """Meta rejected the public media URL; original bytes must be uploaded."""
+
+
+class _AudioCatalogRejectedError(Exception):
+    """Meta rejected the catalog audio_configuration on a URL Reel."""
+
+
 def _is_unfetchable_media_error(error, result=None):
     blob = " ".join((
         str((error or {}).get("message", "") or ""),
@@ -263,11 +300,12 @@ class InstagramUploader:
             return {"error": {"message": f"Instagram API returned HTTP {resp.status_code}: {resp.text[:500]}"}}
 
     def _remote_audio_state(self, media_url):
+        """Inspect the source video's soundtrack without stale CDN cache."""
         suffix = Path(str(media_url).split("?")[0]).suffix or ".mp4"
         fd, path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         try:
-            with requests.get(media_url, stream=True, timeout=180) as resp:
+            with requests.get(_fresh_media_url(media_url), stream=True, timeout=180) as resp:
                 resp.raise_for_status()
                 with open(path, "wb") as out:
                     for chunk in resp.iter_content(1024 * 1024):
@@ -312,7 +350,7 @@ class InstagramUploader:
             params["search_query"] = search_query
         resp = requests.get(f"{FB_GRAPH_URL}/ig_audio", params=params, timeout=30)
         result = self._json_or_error(resp)
-        tracks = result.get("data") or []
+        tracks = result.get("audio") or result.get("data") or []
         if not tracks:
             message = result.get("error", {}).get("message", "No authorized Instagram audio returned")
             raise Exception(f"Could not select Instagram music: {message}")
@@ -336,7 +374,6 @@ class InstagramUploader:
             "audio_id": audio_id,
             "audio_volume": int(os.getenv("IG_AUDIO_VOLUME", "80")),
             "video_volume": int(os.getenv("IG_VIDEO_VOLUME", "60")),
-            "should_loop_audio": True,
         })
 
     @staticmethod
@@ -429,6 +466,112 @@ class InstagramUploader:
             )
         logger.info(f"[{self.page_name}] Uploaded IG image bytes: {name}")
         return container_id
+
+    def _catalog_audio_candidate(self, media_url, voiceover=None):
+        """Return (audio_configuration, remote_state) when catalog audio should be attached.
+
+        Meta's authorized /ig_audio catalog is attached via audio_configuration on
+        URL-based REELS containers. Audible originals keep their own soundtrack;
+        approved voiceover uploads use the resumable path so the synthesized
+        track is never replaced. Unknown probes are treated as silent-safe so
+        that a missing ffprobe cannot block trending audio.
+        """
+        if not (_env_true("IG_AUTO_TRENDING_AUDIO", "false")
+                and _env_true("IG_USE_AUDIO_CATALOG", "false")):
+            return "", ""
+        if voiceover and voiceover.get("script"):
+            return "", ""
+        state = self._remote_audio_state(media_url)
+        if state == "audible":
+            logger.info(
+                f"[{self.page_name}] Original Reel audio is audible; keeping it"
+            )
+            return "", state
+        if state not in ("missing", "silent"):
+            logger.warning(
+                f"[{self.page_name}] Could not confirm Reel audio state "
+                f"({state}); using the normal prepared video path"
+            )
+            return "", state
+        selection_key = f"instagram|{self.ig_user_id}|{media_url}"
+        try:
+            configuration = self._trending_audio_configuration(selection_key)
+        except Exception as exc:
+            logger.warning(
+                f"[{self.page_name}] Instagram catalog audio unavailable; "
+                f"falling back to approved music mix: {exc}"
+            )
+            return "", state
+        return configuration, state
+
+    def _create_url_reel(
+        self, media_url, caption, product_id="", cover_url="",
+        audio_configuration="",
+    ):
+        """Create a URL-based REELS container, optionally with catalog audio."""
+        params = {
+            "media_type": "REELS",
+            "video_url": media_url,
+            "caption": caption,
+            "share_to_feed": "true",
+            "access_token": self.access_token,
+        }
+        cover = _usable_cover_url(cover_url)
+        if cover:
+            params["cover_url"] = cover
+        else:
+            params["thumb_offset"] = 1000
+        if product_id:
+            params["product_tags"] = f'[{{"product_id":"{product_id}"}}]'
+        if audio_configuration:
+            params["audio_configuration"] = audio_configuration
+        url = f"{FB_GRAPH_URL}/{self.ig_user_id}/media"
+        self._ensure_not_rate_limited()
+        logger.info(
+            f"[{self.page_name}] Creating IG reel container via URL "
+            f"{'with catalog audio' if audio_configuration else 'without catalog audio'}"
+        )
+        resp = requests.post(url, data=params, timeout=60)
+        result = self._json_or_error(resp)
+        if "id" in result:
+            logger.info(f"[{self.page_name}] Container created: {result['id']}")
+            return result["id"]
+        error = result.get("error", {})
+        if error.get("code") == 4 or error.get("error_subcode") == 2207051:
+            cooldown = self._record_rate_limit()
+            raise InstagramRateLimitError(
+                f"META_RATE_LIMIT code={error.get('code')} "
+                f"subcode={error.get('error_subcode')}; retry after {cooldown}s: "
+                f"{error.get('message', 'Application request limit reached')}"
+            )
+        # Cover rejections are recoverable at this layer: drop the cover and
+        # retry the same URL/catalog request with a timestamp thumbnail.
+        if params.get("cover_url") and _is_unfetchable_media_error(error, result):
+            logger.warning(
+                f"[{self.page_name}] Reel cover {params['cover_url']} was "
+                "rejected by Meta; retrying with thumb_offset"
+            )
+            params.pop("cover_url", None)
+            params["thumb_offset"] = 1000
+            resp = requests.post(url, data=params, timeout=60)
+            result = self._json_or_error(resp)
+            if "id" in result:
+                logger.info(f"[{self.page_name}] Container created: {result['id']}")
+                return result["id"]
+            error = result.get("error", {})
+        if audio_configuration and _is_audio_configuration_error(error, result):
+            message = error.get("message") or str(result)
+            logger.warning(
+                f"[{self.page_name}] Catalog audio configuration was rejected "
+                f"({message}); falling back to prepared original bytes"
+            )
+            raise _AudioCatalogRejectedError(message)
+        if _is_unfetchable_media_error(error, result):
+            raise _UnfetchableMediaError(media_url)
+        logger.error(f"[{self.page_name}] Container failed: {result}")
+        raise Exception(
+            result.get("error", {}).get("message", str(result))
+        )
 
     def _create_resumable_reel(self, media_url, caption, product_id="", cover_url="", voiceover=None):
         """Upload single videos as Reels, retaining the prepared size and soundtrack."""
@@ -551,6 +694,7 @@ class InstagramUploader:
                     params["cover_url"] = cover
                 else:
                     params["thumb_offset"] = 1000
+                params["share_to_feed"] = "true"
         else:
             params["image_url"] = media_url
 
@@ -719,6 +863,28 @@ class InstagramUploader:
         # video job to remain a Reel instead of accidentally creating an image.
         is_video = _is_video_url(media_url) if force_video is None else bool(force_video)
         if is_video:
+            audio_config, audio_probe = self._catalog_audio_candidate(
+                media_url, voiceover=voiceover
+            )
+            if audio_config:
+                try:
+                    container_id = self._create_url_reel(
+                        media_url, caption, product_id, cover_url,
+                        audio_configuration=audio_config,
+                    )
+                except InstagramRateLimitError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        f"[{self.page_name}] Catalog URL Reel unavailable ({exc}); "
+                        "falling back to prepared bytes"
+                    )
+                else:
+                    logger.info(
+                        f"[{self.page_name}] Waiting 30s for media processing..."
+                    )
+                    time.sleep(30)
+                    return self._publish_container(container_id)
             logger.info(
                 f"[{self.page_name}] Uploading original video bytes; "
                 "preserve sound and size, Reels only when vertical"
