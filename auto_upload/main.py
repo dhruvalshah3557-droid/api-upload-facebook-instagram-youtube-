@@ -27,8 +27,10 @@ from job_generator import (
     generate_jobs,
     is_model_media,
     is_model_video,
+    is_product_video,
     model_media_priority,
     model_video_uploads_enabled,
+    product_video_uploads_enabled,
 )
 from line_uploader import LineUploader
 from linkedin_uploader import LinkedInUploader
@@ -1227,6 +1229,8 @@ def _round_robin_jobs(jobs, limit):
     """
     if not model_video_uploads_enabled():
         jobs = [job for job in jobs if not is_model_video(job)]
+    if not product_video_uploads_enabled():
+        jobs = [job for job in jobs if not is_product_video(job)]
     by_platform = {}
     order = []
     for job in jobs:
@@ -1275,6 +1279,9 @@ def process_pending(sheets=None):
             logger.info(f"Job {job_id}: {job['platform']}/{job['format']} - {job['media_selection']} (SKU {job['sku']})")
             if is_model_video(job) and not model_video_uploads_enabled():
                 logger.info(f"Job {job_id}: skipped this run - model video uploads disabled")
+                continue
+            if is_product_video(job) and not product_video_uploads_enabled():
+                logger.info(f"Job {job_id}: skipped this run - product video uploads disabled")
                 continue
 
             account = accounts.get(job["account_id"])
@@ -1480,6 +1487,8 @@ def run_generate(sheets=None):
                 for i, job in enumerate(bucket):
                     if is_model_video(job) and not model_video_uploads_enabled():
                         continue
+                    if is_product_video(job) and not product_video_uploads_enabled():
+                        continue
                     if is_model_media(job) is want_model:
                         idx = i
                         break
@@ -1487,6 +1496,7 @@ def run_generate(sheets=None):
                     new_jobs.append(bucket.pop(idx))
                 if any(
                     not (is_model_video(job) and not model_video_uploads_enabled())
+                    and not (is_product_video(job) and not product_video_uploads_enabled())
                     and is_model_media(job) is want_model
                     for job in bucket
                 ):

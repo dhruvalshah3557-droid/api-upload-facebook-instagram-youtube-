@@ -269,9 +269,10 @@ def test_generate_queues_model_media_before_product_media():
         main.run_generate(fake)
     selections = [job["media_selection"] for job in fake.appended_jobs]
     assert set(selections) == {
-        "model_photo:0", "product_video", "carousel"
+        "model_photo:0", "carousel"
     }, selections
     assert not any(sel.startswith("model_video:") for sel in selections), selections
+    assert not any(sel.startswith("product_video") for sel in selections), selections
     print("OK test_generate_queues_model_media_before_product_media")
 
 
@@ -327,8 +328,8 @@ def test_generate_is_idempotent():
     with patch.object(Config, "MAX_GENERATE_JOBS", 5):
         main.run_generate(fake)
         first_count = len(fake.appended_jobs)
-        # 1 FB account x (carousel + product_video) = 2 jobs (model video disabled)
-        assert first_count == 2, f"expected 2 jobs, got {first_count}"
+        # 1 FB account x carousel = 1 job (model video and product video disabled)
+        assert first_count == 1, f"expected 1 job, got {first_count}"
 
         # Second identical run must append NOTHING new.
         main.run_generate(fake)
@@ -337,7 +338,7 @@ def test_generate_is_idempotent():
         # A brand-new SKU appears -> only its missing jobs are added.
         fake.source_rows["200"] = _source("200")
         main.run_generate(fake)
-        assert len(fake.appended_jobs) == first_count + 2
+        assert len(fake.appended_jobs) == first_count + 1
 
     # No duplicate unique keys ever.
     keys = [main.job_unique_key(j) for j in fake.appended_jobs]
@@ -413,7 +414,8 @@ def test_generation_cap_reserves_product_jobs_despite_model_backlog():
     assert len(selections) == 3, selections
     picked = {sel for _, sel in selections}
     assert any(sel.startswith("model_") for sel in picked), selections
-    assert picked.intersection({"carousel", "product_video"}), selections
+    assert "carousel" in picked, selections
+    assert "product_video" not in picked, selections
     print("OK test_generation_cap_reserves_product_jobs_despite_model_backlog")
 
 
@@ -493,18 +495,18 @@ def test_generate_new_platforms():
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
     jobs = fake.appended_jobs
-    # 3 platforms x (carousel + product_video) = 6 jobs (model video disabled)
-    assert len(jobs) == 6, f"expected 6 jobs, got {len(jobs)}"
+    # 3 platforms x carousel = 3 jobs (model video and product video disabled)
+    assert len(jobs) == 3, f"expected 3 jobs, got {len(jobs)}"
     platforms = {j["platform"] for j in jobs}
     assert platforms == {"line", "wechat", "pinterest"}
     formats = {j["format"] for j in jobs}
-    assert formats == {"carousel", "video"}
-    assert any(j["format"] == "video" and j["media_selection"] == "product_video" for j in jobs)
+    assert formats == {"carousel"}
+    assert not any(j["media_selection"].startswith("product_video") for j in jobs)
 
     # Idempotent on second run.
     with patch.object(Config, "MAX_GENERATE_JOBS", 40):
         main.run_generate(fake)
-    assert len(fake.appended_jobs) == 6, "duplicate jobs generated for new platforms"
+    assert len(fake.appended_jobs) == 3, "duplicate jobs generated for new platforms"
     print("OK test_generate_new_platforms")
 
 
@@ -522,8 +524,8 @@ def test_publish_new_platforms_routing():
         {"job_id": "100-WECHAT-CD-carousel", "sku": "100", "account_id": "WECHAT-CD",
          "media_selection": "carousel", "platform": "wechat", "format": "carousel",
          "status": "pending", "attempts": 0},
-        {"job_id": "100-PINTEREST-CD-product_video", "sku": "100", "account_id": "PINTEREST-CD",
-         "media_selection": "product_video", "platform": "pinterest", "format": "video",
+        {"job_id": "100-PINTEREST-CD-carousel", "sku": "100", "account_id": "PINTEREST-CD",
+         "media_selection": "carousel", "platform": "pinterest", "format": "carousel",
          "status": "pending", "attempts": 0},
     ]
     fake = FakeSheets(sources, accounts, jobs)
@@ -545,6 +547,8 @@ def test_publish_new_platforms_routing():
             self.called = False
         def upload(self, *a, **k):
             return {"id": "333", "url": "https://www.pinterest.com/pin/333/"}
+        def upload_carousel(self, *a, **k):
+            return {"id": "333", "url": "https://www.pinterest.com/pin/333/"}
 
     with patch.object(Config, "MAX_JOB_ATTEMPTS", 1), \
          patch.object(Config, "MAX_JOBS_PER_RUN", 40), \
@@ -562,7 +566,7 @@ def test_publish_new_platforms_routing():
         main.process_pending(fake)
 
     statuses = {u[0]["job_id"]: u[1]["status"] for u in fake.updated}
-    for job_id in ("100-LINE-CD-carousel", "100-WECHAT-CD-carousel", "100-PINTEREST-CD-product_video"):
+    for job_id in ("100-LINE-CD-carousel", "100-WECHAT-CD-carousel", "100-PINTEREST-CD-carousel"):
         assert statuses[job_id] == Config.JOB_STATUS_UPLOADED, job_id
     assert fake.updated[0][1]["published_url"].startswith("https://")
     print("OK test_publish_new_platforms_routing")
@@ -976,7 +980,7 @@ def test_generate_jobs_flags_repaired_copy_for_review():
     review = [job for job in jobs if job["status"] == "needs_review"]
     assert len(review) == 1, jobs
     assert "Copy repaired" in review[0]["notes"]
-    assert any(job["media_selection"] == "product_video" for job in jobs), jobs
+    assert not any(str(job.get("media_selection", "")).startswith("product_video") for job in jobs), jobs
     print("OK test_generate_jobs_flags_repaired_copy_for_review")
 
 
@@ -1110,7 +1114,7 @@ def test_youtube_jobs_are_queued_when_only_product_images_mismatch():
         for job in jobs
         if job["status"] != "needs_review"
     }
-    assert ("YT-CD", "product_video") in selections, jobs
+    assert ("YT-CD", "product_video") not in selections, jobs
     # Model videos are disabled by default, so none are queued.
     assert ("YT-CD", "model_video:0") not in selections, jobs
     assert ("YT-CD", "model_video:1") not in selections, jobs
@@ -1144,7 +1148,7 @@ def test_youtube_queues_model_photos_like_instagram():
     assert ("IG-CD", "model_photo:0", "carousel") in selections, jobs
     assert ("YT-CD", "model_photo:0", "video") in selections, jobs
     assert ("YT-CD", "model_video:0", "video") not in selections, jobs
-    assert ("YT-CD", "product_video", "video") in selections, jobs
+    assert ("YT-CD", "product_video", "video") not in selections, jobs
     assert not any(
         job["account_id"] == "YT-CD" and job["media_selection"] == "carousel"
         for job in jobs

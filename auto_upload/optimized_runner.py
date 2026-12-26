@@ -46,8 +46,10 @@ from job_generator import (
     _is_clean_source,
     is_model_media,
     is_model_video,
+    is_product_video,
     model_media_priority,
     model_video_uploads_enabled,
+    product_video_uploads_enabled,
 )
 from sheets_reader import SheetsReader
 PREFLIGHT_SCAN_LIMIT = 1000
@@ -1335,6 +1337,11 @@ def _account_scan_jobs(account_jobs, limit=PER_ACCOUNT_SCAN_LIMIT):
             job for job in jobs
             if not str(job.get("media_selection", "") or "").startswith("model_video:")
         ]
+    if not product_video_uploads_enabled():
+        jobs = [
+            job for job in jobs
+            if not str(job.get("media_selection", "") or "").startswith("product_video")
+        ]
     limit = max(1, int(limit))
     if len(jobs) <= limit:
         return jobs
@@ -1407,6 +1414,8 @@ def _accept_healthy_job(
     if job is None or not account:
         return None, housekeeping, ""
     if is_model_video(job) and not model_video_uploads_enabled():
+        return None, housekeeping, ""
+    if is_product_video(job) and not product_video_uploads_enabled():
         return None, housekeeping, ""
     if _is_locked(job) or _known_unusable_pending(job):
         return None, housekeeping, ""
@@ -1731,6 +1740,9 @@ def _healthy_candidates(
                         continue
                     selection = str(job.get("media_selection", "") or "")
                     if is_model_video(job) and not model_video_uploads_enabled():
+                        tried_ids.add(id(job))
+                        continue
+                    if is_product_video(job) and not product_video_uploads_enabled():
                         tried_ids.add(id(job))
                         continue
                     if (

@@ -121,16 +121,27 @@ def _make_job(sku, account_id, platform, fmt, media_selection, account):
 
 
 MODEL_VIDEO_UPLOADS_ENABLED = False
+PRODUCT_VIDEO_UPLOADS_ENABLED = False
 
 
 def model_video_uploads_enabled():
     return bool(MODEL_VIDEO_UPLOADS_ENABLED)
 
 
+def product_video_uploads_enabled():
+    return bool(PRODUCT_VIDEO_UPLOADS_ENABLED)
+
+
 def is_model_video(job):
     """True for standalone model-video jobs."""
     selection = str((job or {}).get("media_selection", "") or "")
     return selection.startswith("model_video:")
+
+
+def is_product_video(job):
+    """True for standalone product-video jobs from /Product/Jewellery/<SKU>/."""
+    selection = str((job or {}).get("media_selection", "") or "")
+    return selection.startswith("product_video")
 
 
 def is_model_media(job):
@@ -147,7 +158,7 @@ def model_media_priority(job):
     if selection.startswith("model_photo:"):
         return 1
     if selection.startswith("product_video"):
-        return 2
+        return 2 if product_video_uploads_enabled() else 5
     return 3
 
 
@@ -163,6 +174,8 @@ def _append_model_jobs(
             jobs.append(_make_job(sku, account_id, platform, photo_format, f"model_photo:{i}", account))
 
 def _append_product_video_jobs(jobs, sku, account_id, platform, account, source):
+    if not product_video_uploads_enabled():
+        return
     videos = list(source.get("product_videos") or [])
     if not videos and source.get("video_url"):
         videos = [source["video_url"]]
@@ -200,12 +213,11 @@ def _make_review_job(sku, account, reason):
 def generate_jobs(sources, accounts):
     """Build upload jobs from clean Source Import rows for enabled accounts.
 
-    Model video + model photo first, then product Reel/video, then product
-    carousel, per the UPLOAD GUIDE format rules. Unclean rows (NON CERTIFIED,
-    API error) are blocked from auto-publish and surfaced as a needs_review
-    queue entry. Product-image SKU mismatches still allow model photo/video
-    jobs, plus YouTube/Twitch video jobs, when that media URL belongs to
-    the same SKU.
+    Model video + model photo first, then product carousel. Product Reels
+    from /Product/Jewellery/<SKU>/ are disabled (`PRODUCT_VIDEO_UPLOADS_ENABLED`).
+    Unclean rows (NON CERTIFIED, API error) are blocked from auto-publish and
+    surfaced as a needs_review queue entry. Product-image SKU mismatches still
+    allow model photo/video jobs when that media URL belongs to the same SKU.
     """
     jobs = []
     for sku, source in sources.items():
@@ -285,7 +297,11 @@ def generate_jobs(sources, accounts):
                                 sku, account_id, platform, "video",
                                 f"model_photo:{i}", account,
                             ))
-                    if source["video_url"] and _video_url_matches_sku(source):
+                    if (
+                        product_video_uploads_enabled()
+                        and source["video_url"]
+                        and _video_url_matches_sku(source)
+                    ):
                         jobs.append(_make_job(
                             sku, account_id, platform, "video", "product_video", account,
                         ))
@@ -303,8 +319,10 @@ def generate_jobs(sources, accounts):
                                 sku, account_id, platform, "video",
                                 f"model_video:{i}", account,
                             ))
-                if source["video_url"] and (
-                    not integrity_error or _video_url_matches_sku(source)
+                if (
+                    product_video_uploads_enabled()
+                    and source["video_url"]
+                    and (not integrity_error or _video_url_matches_sku(source))
                 ):
                     if integrity_error:
                         jobs.append(_make_job(sku, account_id, platform, "video", "product_video", account))

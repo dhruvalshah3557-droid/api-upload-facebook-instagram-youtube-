@@ -320,7 +320,9 @@ class DeliveryPolicyTests(unittest.TestCase):
         ]
         sheets = type("Sheets", (), {"update_job": staticmethod(lambda *a, **k: None)})()
         activity = {account_id: {"count": 0, "last": None, "success_times": []}}
-        with patch("optimized_runner.resolve_media_fixed", return_value=["https://example.com/a.mp4"]), \
+        with patch("optimized_runner.product_video_uploads_enabled", return_value=True), \
+             patch("job_generator.product_video_uploads_enabled", return_value=True), \
+             patch("optimized_runner.resolve_media_fixed", return_value=["https://example.com/a.mp4"]), \
              patch("optimized_runner._dns_resolves", return_value=True), \
              patch("optimized_runner.main._classify_media_url", return_value="video"), \
              patch("optimized_runner._local_slot_due", return_value=False), \
@@ -355,7 +357,9 @@ class DeliveryPolicyTests(unittest.TestCase):
         def clean_source(source, job=None):
             return (source["sku"] == "good", "invalid test source")
 
-        with patch("optimized_runner._is_clean_source", side_effect=clean_source), \
+        with patch("optimized_runner.product_video_uploads_enabled", return_value=True), \
+             patch("job_generator.product_video_uploads_enabled", return_value=True), \
+             patch("optimized_runner._is_clean_source", side_effect=clean_source), \
              patch("optimized_runner.resolve_media_fixed", return_value=["https://example.com/a.mp4"]), \
              patch("optimized_runner._dns_resolves", return_value=True), \
              patch("optimized_runner.main._classify_media_url", return_value="valid"), \

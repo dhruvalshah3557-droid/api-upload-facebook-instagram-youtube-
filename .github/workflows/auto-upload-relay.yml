@@ -56,8 +56,12 @@ jobs:
               selection_index = columns.index("media_selection")
           except ValueError:
               selection_index = None
-          enabled = (
+          model_video_enabled = (
               os.environ.get("MODEL_VIDEO_UPLOADS_ENABLED", "").strip().lower()
+              in ("1", "true", "yes")
+          )
+          product_video_enabled = (
+              os.environ.get("PRODUCT_VIDEO_UPLOADS_ENABLED", "").strip().lower()
               in ("1", "true", "yes")
           )
           count = 0
@@ -69,7 +73,9 @@ jobs:
               selection = ""
               if selection_index is not None and selection_index < len(cells):
                   selection = str((cells[selection_index] or {}).get("v") or "")
-              if not enabled and selection.startswith("model_video:"):
+              if not model_video_enabled and selection.startswith("model_video:"):
+                  continue
+              if not product_video_enabled and selection.startswith("product_video"):
                   continue
               if str(value).strip().lower() in ("", "pending"):
                   count += 1

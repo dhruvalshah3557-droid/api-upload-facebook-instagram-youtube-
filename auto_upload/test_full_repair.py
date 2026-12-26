@@ -63,6 +63,22 @@ class _allow_model_videos:
         return False
 
 
+class _allow_product_videos:
+    def __enter__(self):
+        self._patches = (
+            patch("optimized_runner.product_video_uploads_enabled", return_value=True),
+            patch("job_generator.product_video_uploads_enabled", return_value=True),
+        )
+        for item in self._patches:
+            item.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        for item in self._patches:
+            item.stop()
+        return False
+
+
 class FullRepairTests(unittest.TestCase):
     def test_model_photo_is_resolved_as_independent_upload(self):
         source = {
@@ -155,8 +171,37 @@ class FullRepairTests(unittest.TestCase):
                 jobs, accounts, sources, sheets, limit=2
             )
         self.assertFalse(optimized_runner.model_video_uploads_enabled())
+        self.assertFalse(optimized_runner.product_video_uploads_enabled())
         self.assertEqual([job["media_selection"] for job in selected], ["model_photo:0"])
         self.assertEqual([job["account_id"] for job in selected], ["FB-CD"])
+
+    def test_product_video_uploads_are_disabled_by_default(self):
+        jobs = [
+            {"job_id": "1-FB-CD-carousel", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 40, "attempts": 0, "notes": ""},
+            {"job_id": "1-FB-CD-product_video", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "video", "media_selection": "product_video", "row": 30, "attempts": 0, "notes": ""},
+            {"job_id": "1-FB-CD-model_photo-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "model_photo:0", "row": 20, "attempts": 0, "notes": ""},
+        ]
+        accounts = {"FB-CD": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"}}
+        sources = {
+            "1": {
+                "main_image": "https://media.example/product.jpg",
+                "side_images": [],
+                "video_url": "https://media.example/product.mp4",
+                "model_images": ["https://media.example/model.jpg"],
+            },
+        }
+        sheets = types.SimpleNamespace(update_job=lambda *args: None)
+        with patch("optimized_runner._platform_limits", return_value={"facebook": 2, "instagram": 0, "youtube": 0, "line": 0}), \
+             patch("optimized_runner._local_slot_due", return_value=True), \
+             patch("optimized_runner._rotation_rank", return_value=0), \
+             patch("optimized_runner._is_clean_source", return_value=(True, "")), \
+             patch("optimized_runner._media_preflight_reason", return_value=""):
+            selected = optimized_runner._healthy_candidates(
+                jobs, accounts, sources, sheets, limit=2
+            )
+        self.assertFalse(optimized_runner.product_video_uploads_enabled())
+        self.assertEqual([job["media_selection"] for job in selected], ["model_photo:0"])
+        self.assertNotIn("product_video", [job["media_selection"] for job in selected])
 
     def test_instagram_model_photo_outranks_product_carousel(self):
         jobs = [
@@ -300,7 +345,8 @@ class FullRepairTests(unittest.TestCase):
                 "timezone": "Asia/Bangkok",
             }
         }
-        with patch("optimized_runner._local_slot_due", return_value=True), \
+        with _allow_product_videos(), \
+             patch("optimized_runner._local_slot_due", return_value=True), \
              patch("optimized_runner._rotation_rank", return_value=0):
             selected = optimized_runner._healthy_candidates(
                 [duplicate_video], accounts, {}, sheets, limit=1,
@@ -692,7 +738,8 @@ class FullRepairTests(unittest.TestCase):
             }
         }
         sheets = types.SimpleNamespace(update_job=lambda *args, **kwargs: None)
-        with patch("optimized_runner._local_slot_due", return_value=True), \
+        with _allow_product_videos(), \
+             patch("optimized_runner._local_slot_due", return_value=True), \
              patch("optimized_runner._rotation_rank", return_value=0), \
              patch(
                  "optimized_runner.resolve_media_fixed",
@@ -973,7 +1020,7 @@ class FullRepairTests(unittest.TestCase):
             "202": {"video_url": "https://media.example/product202.mp4"},
         }
         sheets = types.SimpleNamespace(update_job=lambda *args, **kwargs: None)
-        with _allow_model_videos(), \
+        with _allow_model_videos(), _allow_product_videos(), \
              patch.dict("os.environ", {"YOUTUBE_OAUTH_REFRESH_TOKEN_COLOURDIAMONDSS": "tok"}, clear=False), \
              patch("optimized_runner._platform_limits", return_value={"facebook": 0, "instagram": 0, "youtube": 3, "line": 0}), \
              patch("optimized_runner._local_slot_due", return_value=True), \
@@ -1725,7 +1772,8 @@ class FullRepairTests(unittest.TestCase):
             optimized_runner._facebook_auth_dead_accounts(jobs, now=now),
             {"FB-VNM"},
         )
-        with patch("optimized_runner._platform_limits", return_value={"facebook": 1, "instagram": 1, "youtube": 0, "line": 0}), \
+        with _allow_product_videos(), \
+             patch("optimized_runner._platform_limits", return_value={"facebook": 1, "instagram": 1, "youtube": 0, "line": 0}), \
              patch("optimized_runner._local_slot_due", return_value=True), \
              patch("optimized_runner._rotation_rank", return_value=0), \
              patch("optimized_runner._is_clean_source", return_value=(True, "")), \
