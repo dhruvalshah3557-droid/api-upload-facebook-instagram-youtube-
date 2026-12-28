@@ -925,7 +925,27 @@ def _tag_value(job):
     return job.get("stock_id_tag", "") or job.get("sku", "")
 
 
-def publish_job(job, source, account):
+def _validate_publish_identity(job, source, media):
+    """Block publishing when the job, source and selected media disagree."""
+    sku = SheetsReader._normalize_sku(job.get("sku", ""))
+    source_sku = SheetsReader._normalize_sku(source.get("sku", ""))
+    if not sku or sku != source_sku:
+        raise ValueError(f"Caption/media mismatch: job SKU {sku!r} != source SKU {source_sku!r}")
+    from job_generator import _is_clean_source
+    clean, reason = _is_clean_source(source, job)
+    if not clean:
+        raise ValueError(f"Caption/media mismatch: {reason}")
+    if job.get("job_id") == "direct":
+        return
+    certificate = source.get("certificate_media_url", "")
+    for url in media:
+        if url == certificate and certificate:
+            continue
+        if not SheetsReader._url_matches_sku(url, sku):
+            raise ValueError(f"Caption/media mismatch: media does not match SKU {sku}: {url}")
+
+
+def publish_job(job, source, account, caption=None):
     """Publish one job and return (post_id, published_url)."""
     media = resolve_media(job, source)
     if not media:
@@ -933,7 +953,8 @@ def publish_job(job, source, account):
 
     platform = job.get("platform", "")
     format_type = job.get("format", "")
-    caption = build_caption(job, source, account)
+    caption = caption if caption is not None else build_caption(job, source, account)
+    _validate_publish_identity(job, source, media)
     voiceover = job.get("_approved_voiceover")
 
     media = _filter_valid_media(media)
@@ -980,7 +1001,7 @@ def publish_job(job, source, account):
             post = uploader.upload_carousel(media, caption, tag)
         else:
             post = uploader.upload(
-                media[0], caption, tag, cover_url=source.get("main_image", ""),
+                media[0], caption, tag, cover_url=(source.get("main_image", "") if SheetsReader._url_matches_sku(source.get("main_image", ""), source.get("sku", "")) else ""),
                 force_video=(format_type == "video"),
                 voiceover=voiceover,
             )
@@ -1307,7 +1328,7 @@ def process_pending(sheets=None):
                         job.get("sku", ""), account.get("primary_language", "en"),
                         media_for_voice[0] if media_for_voice else "",
                     )
-                post_id, url = publish_job(job, source, account)
+                post_id, url = publish_job(job, source, account, caption=caption)
                 updates = {
                     "status": Config.JOB_STATUS_UPLOADED,
                     "platform_post_id": post_id,
