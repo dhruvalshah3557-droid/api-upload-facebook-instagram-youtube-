@@ -1,7 +1,7 @@
 requests==2.34.2
 requests-oauthlib==2.0.0
 gspread==6.2.1
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 google-cloud-secret-manager==2.34.0
 Pillow==13.0.0
 google-api-python-client==2.204.1
