@@ -6,5 +6,5 @@ google-cloud-secret-manager==2.34.0
 Pillow==13.0.0
 google-api-python-client==2.204.1
 google-auth-oauthlib==1.6.0
-edge-tts>=7.4.2,<8
+edge-tts>=7.4.3,<8
 deep-translator>=1.11.4,<2
